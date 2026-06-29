@@ -1,0 +1,108 @@
+{
+  "theme": "dark",
+  "archetype": "7 (Electric & Neon) combined with 4 (Swiss & High-Contrast) - Premium Minimalist Cyberpunk",
+  "design_philosophy": "Linear/Vercel inspired 'Strategic Calm'. Ultra-deep matte black backgrounds, single signature neon accent, glassmorphism layers, typography-driven hierarchy, and generous whitespace. AI as invisible infrastructure.",
+  "typography": {
+    "fonts": {
+      "heading": "Outfit, sans-serif",
+      "body": "Inter, sans-serif",
+      "mono": "JetBrains Mono, monospace"
+    },
+    "hierarchy": {
+      "h1": "text-4xl sm:text-5xl lg:text-6xl tracking-tighter font-medium",
+      "h2": "text-2xl sm:text-3xl lg:text-4xl tracking-tight font-medium",
+      "h3": "text-xl sm:text-2xl tracking-tight",
+      "body": "text-base leading-relaxed text-zinc-300",
+      "mono": "text-sm tracking-tight font-mono",
+      "overline_labels": "text-xs uppercase tracking-[0.2em] font-medium text-zinc-500"
+    }
+  },
+  "colors": {
+    "background": {
+      "void": "#000000",
+      "base": "#05050A",
+      "surface": "#0B0B10",
+      "surface_elevated": "#121218",
+      "glass": "rgba(11, 11, 16, 0.65)"
+    },
+    "text": {
+      "primary": "#FFFFFF",
+      "secondary": "#A1A1AA",
+      "muted": "#71717A"
+    },
+    "accent": {
+      "primary": "#00F3FF",
+      "primary_glow": "rgba(0, 243, 255, 0.15)",
+      "secondary": "#FF0055",
+      "hover": "#33F5FF"
+    },
+    "border": {
+      "default": "rgba(255, 255, 255, 0.08)",
+      "focus": "rgba(0, 243, 255, 0.4)",
+      "glass": "rgba(255, 255, 255, 0.05)"
+    }
+  },
+  "spacing_and_layout": {
+    "general_philosophy": "Generous spacing. Use p-8 or p-12 for standalone containers. Mobile-first grids.",
+    "sidebar": "Width w-64. Material: Solid #05050A or dark glass, separated by a 1px border-r border-white/5. No inner shadows.",
+    "main_content": "Max-width 4xl or 5xl centered for chat and tool areas. Use whitespace instead of hard borders for section separation.",
+    "bento_grid": "For dashboards/stats: Tight gaps (gap-4 or gap-6). Col-span-1 for summaries, col-span-2 or 3 for primary charts. Every pixel utilized.",
+    "optical_alignment": "Align icons and text optically. Left-align dense content."
+  },
+  "surfaces_and_materials": {
+    "glassmorphism": "backdrop-blur-2xl bg-[#0b0b10]/65 border border-white/5 shadow-[0_4px_30px_rgba(0,0,0,0.8)]",
+    "cards": "Flat background (#0B0B10), 1px border-white/5, no heavy drop shadows. Hover state: slight lift (-translate-y-1) with a subtle neon glow border.",
+    "tracing_beam": "Use for high-conversion tool cards or active states: A glowing gradient line that travels around the container edge."
+  },
+  "components": {
+    "buttons": {
+      "primary": "bg-transparent border border-[#00F3FF] text-[#00F3FF] hover:bg-[#00F3FF]/10 hover:shadow-[0_0_15px_rgba(0,243,255,0.3)] transition-all",
+      "secondary": "bg-white/5 border border-white/10 hover:bg-white/10 text-white transition-all",
+      "ghost": "hover:bg-white/5 text-zinc-400 hover:text-white transition-colors"
+    },
+    "inputs_and_forms": "bg-[#05050A] border border-white/10 focus:border-[#00F3FF] focus:ring-1 focus:ring-[#00F3FF] text-white. Use masked password fields for API keys.",
+    "chat_interface": "No hard borders between input and history. Input area should have a subtle backdrop-blur and a faint cyan outer glow when focused. Markdown prose should be dark themed.",
+    "code_blocks": "Background #000000 or #05050A. Must have a top bar with language tag and a copy button.",
+    "icons": "Use @phosphor-icons/react (Duotone or Regular weight). Avoid overly complex icons."
+  },
+  "motion_and_interactions": {
+    "transitions": "transition-all duration-300 ease-out",
+    "hover_states": "All interactive elements must explicitly change background/text color on hover.",
+    "lists": "Staggered fade-up entrances for chat messages, tools list, and history items.",
+    "kinetic_typography": "Use subtle text swap or slide animations for 'Generating...' states."
+  },
+  "accessibility": {
+    "focus": "Ensure focus-visible outlines are clear (ring-2 ring-[#00F3FF]).",
+    "test_ids": "CRITICAL: All interactive elements MUST have data-testid attributes (kebab-case, role-based).",
+    "contrast": "Text must maintain WCAG AA minimums against #05050A."
+  },
+  "media": {
+    "images": [
+      {
+        "url": "https://images.unsplash.com/photo-1674027444485-cec3da58eef4?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NDQ2Mzl8MHwxfHNlYXJjaHwxfHxuZXVyYWwlMjBuZXR3b3JrJTIwbm9kZXxlbnwwfHx8fDE3ODI3MzU4MTV8MA&ixlib=rb-4.1.0&q=85",
+        "category": "hero_background",
+        "description": "Abstract neural network sphere, ideal for the login/signup page background or a welcome banner in the dashboard."
+      },
+      {
+        "url": "https://images.pexels.com/photos/12187128/pexels-photo-12187128.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+        "category": "abstract_neon_texture",
+        "description": "Vibrant geometric neon design. Use as a heavily masked/low-opacity background layer for premium feature cards or the AI Tools gallery."
+      },
+      {
+        "url": "https://images.unsplash.com/photo-1535391879778-3bae11d29a24?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NDQ2Mzl8MHwxfHNlYXJjaHwzfHxjeWJlcnB1bmslMjBmdXR1cmlzdGljJTIwYWJzdHJhY3R8ZW58MHx8fHwxNzgyNzM1ODE0fDA&ixlib=rb-4.1.0&q=85",
+        "category": "cyberpunk_ambience",
+        "description": "Dark high-rise futuristic aesthetic for coming-soon tool placeholders or the settings page header area."
+      }
+    ]
+  },
+  "instructions_to_main_agent": [
+    "Install required dependencies: @phosphor-icons/react, framer-motion, react-markdown, react-syntax-highlighter.",
+    "Use Shadcn UI components but heavily customize them: strip the 'Vercel light' look, enforce radius to 4px (rounded-md) or 0px, and use deep #05050A backgrounds with subtle border-white/5.",
+    "Strictly adhere to the dark mode color palette. DO NOT use standard Tailwind gray-900. Use custom #05050A and #0B0B10 as base layers.",
+    "Chat UX: Mimic the calm, whitespace-heavy layout of ChatGPT/Linear. Implement a seamless auto-resizing textarea. Add a subtle neon glow (#00F3FF) to the input ring upon focus.",
+    "Implement 'data-testid' on every button, link, and form input without exception.",
+    "Code Generator and Prompt Improver tools should share the same high-end structural layout as the Chat.",
+    "Build responsive sidebar: w-64 on desktop, completely hidden/collapsible via hamburger on mobile screens.",
+    "Include secure API Keys management with masked password-style inputs for OpenRouter/Groq keys."
+  ]
+}
