@@ -219,26 +219,61 @@ class TestStats:
 
 # -------------------- AI Run (expected failure with empty keys) --------------------
 class TestAIRun:
-    def test_ai_run_returns_502_when_no_keys(self, fresh_user):
+    def test_ai_run_short_circuits_400_when_no_keys(self, fresh_user):
+        """BUG FIX VERIFICATION: with no keys, run_ai short-circuits BEFORE httpx
+        and returns a clean structured JSON 400 (NOT Cloudflare HTML 502)."""
         s = fresh_user["session"]
         # Ensure no personal keys
         s.patch(f"{API}/users/me/api-keys", json={"openrouter_api_key": "", "groq_api_key": ""}, timeout=20)
         r = s.post(
             f"{API}/ai/run",
-            json={
-                "tool": "chat",
-                "messages": [{"role": "user", "content": "Hello"}],
-            },
+            json={"tool": "chat", "messages": [{"role": "user", "content": "Hello"}]},
             timeout=30,
         )
-        assert r.status_code == 502
-        # Body may be FastAPI JSON {"detail":"..."} or CDN HTML on intermittent 502.
-        # Verify detail when JSON parses; otherwise accept the status code.
-        try:
-            detail = r.json().get("detail", "")
-            assert "providers failed" in detail.lower() or "All AI providers failed" in detail
-        except ValueError:
-            pass  # CDN-level 502 HTML, status is enough
+        assert r.status_code == 400, f"Expected 400, got {r.status_code}: {r.text[:300]}"
+        # Must be JSON (not Cloudflare HTML)
+        body = r.json()
+        assert "detail" in body
+        assert body["detail"].startswith("No AI provider configured"), body["detail"]
+        # Must NOT contain HTML
+        assert "<html" not in r.text.lower()
+
+    def test_ai_run_short_circuit_for_all_tools(self, fresh_user):
+        """All 3 tools must return the same 400 short-circuit when no keys."""
+        s = fresh_user["session"]
+        s.patch(f"{API}/users/me/api-keys", json={"openrouter_api_key": "", "groq_api_key": ""}, timeout=20)
+        for tool in ("chat", "prompt_improver", "code_generator"):
+            r = s.post(
+                f"{API}/ai/run",
+                json={"tool": tool, "messages": [{"role": "user", "content": "hi"}]},
+                timeout=30,
+            )
+            assert r.status_code == 400, f"{tool}: {r.status_code}"
+            assert r.json()["detail"].startswith("No AI provider configured")
+
+    def test_ai_run_returns_400_with_invalid_keys(self, fresh_user):
+        """With INVALID keys, fallback runs and returns 400 with 'All AI providers failed'.
+        Last error must reference Groq (the second/fallback provider attempted)."""
+        s = fresh_user["session"]
+        s.patch(
+            f"{API}/users/me/api-keys",
+            json={"openrouter_api_key": "sk-invalid-or-test", "groq_api_key": "gsk-invalid-test"},
+            timeout=20,
+        )
+        r = s.post(
+            f"{API}/ai/run",
+            json={"tool": "chat", "messages": [{"role": "user", "content": "Hello"}]},
+            timeout=90,
+        )
+        # Cleanup
+        s.patch(f"{API}/users/me/api-keys", json={"openrouter_api_key": "", "groq_api_key": ""}, timeout=20)
+        assert r.status_code == 400, f"Expected 400, got {r.status_code}: {r.text[:300]}"
+        body = r.json()
+        detail = body.get("detail", "")
+        assert "All AI providers failed" in detail
+        assert "Last error" in detail
+        # Fallback path: groq attempted last
+        assert "Groq" in detail or "groq" in detail.lower()
 
     def test_ai_run_empty_messages_400(self, smoke_session):
         r = smoke_session.post(
@@ -253,6 +288,57 @@ class TestAIRun:
             timeout=20,
         )
         assert r.status_code == 401
+
+
+# -------------------- /api/ai/health (new) --------------------
+class TestAIHealth:
+    def test_health_not_ready_with_no_keys(self, fresh_user):
+        s = fresh_user["session"]
+        s.patch(f"{API}/users/me/api-keys", json={"openrouter_api_key": "", "groq_api_key": ""}, timeout=20)
+        r = s.get(f"{API}/ai/health", timeout=20)
+        assert r.status_code == 200
+        data = r.json()
+        assert data["ready"] is False
+        assert data["openrouter"]["configured"] is False
+        assert data["openrouter"]["source"] is None
+        assert data["groq"]["configured"] is False
+        assert data["groq"]["source"] is None
+
+    def test_health_ready_after_user_key_saved(self, fresh_user):
+        s = fresh_user["session"]
+        s.patch(f"{API}/users/me/api-keys", json={"openrouter_api_key": "sk-or-test-XYZ123"}, timeout=20)
+        r = s.get(f"{API}/ai/health", timeout=20)
+        assert r.status_code == 200
+        data = r.json()
+        assert data["openrouter"]["configured"] is True
+        assert data["openrouter"]["source"] == "user"
+        assert data["ready"] is True
+        # KEY VALUES MUST NEVER BE RETURNED
+        assert "sk-or-test-XYZ123" not in r.text
+        # Cleanup
+        s.patch(f"{API}/users/me/api-keys", json={"openrouter_api_key": ""}, timeout=20)
+
+    def test_health_unauthenticated(self):
+        r = requests.get(f"{API}/ai/health", timeout=20)
+        assert r.status_code == 401
+
+
+# -------------------- API key secrecy --------------------
+class TestKeySecrecy:
+    def test_key_values_never_returned_anywhere(self, fresh_user):
+        s = fresh_user["session"]
+        secret = "sk-test-XYZ123-DO-NOT-LEAK"
+        r = s.patch(f"{API}/users/me/api-keys", json={"openrouter_api_key": secret}, timeout=20)
+        assert r.status_code == 200
+        assert secret not in r.text, "PATCH /api-keys leaked the key value!"
+        # /auth/me
+        me = s.get(f"{API}/auth/me", timeout=20)
+        assert secret not in me.text, "/auth/me leaked the key value!"
+        # /ai/health
+        h = s.get(f"{API}/ai/health", timeout=20)
+        assert secret not in h.text, "/ai/health leaked the key value!"
+        # Cleanup
+        s.patch(f"{API}/users/me/api-keys", json={"openrouter_api_key": ""}, timeout=20)
 
 
 # -------------------- Models endpoint --------------------

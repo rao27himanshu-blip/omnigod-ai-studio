@@ -373,6 +373,23 @@ async def list_models(user: dict = Depends(get_current_user)):
     }
 
 
+@api.get("/ai/health")
+async def ai_health(user: dict = Depends(get_current_user)):
+    """Reports which providers have usable API keys (no key values are returned)."""
+    keys = _resolve_keys(user)
+    return {
+        "openrouter": {
+            "configured": bool(keys["openrouter"]),
+            "source": "user" if user.get("openrouter_api_key") else ("env" if os.environ.get("OPENROUTER_API_KEY") else None),
+        },
+        "groq": {
+            "configured": bool(keys["groq"]),
+            "source": "user" if user.get("groq_api_key") else ("env" if os.environ.get("GROQ_API_KEY") else None),
+        },
+        "ready": bool(keys["openrouter"] or keys["groq"]),
+    }
+
+
 def _resolve_keys(user: dict) -> dict[str, Optional[str]]:
     return {
         "openrouter": user.get("openrouter_api_key") or os.environ.get("OPENROUTER_API_KEY") or None,
@@ -381,7 +398,7 @@ def _resolve_keys(user: dict) -> dict[str, Optional[str]]:
 
 
 async def _call_openrouter(api_key: str, model: str, messages: list[dict]) -> str:
-    async with httpx.AsyncClient(timeout=90) as http:
+    async with httpx.AsyncClient(timeout=55) as http:
         r = await http.post(
             "https://openrouter.ai/api/v1/chat/completions",
             headers={
@@ -399,7 +416,7 @@ async def _call_openrouter(api_key: str, model: str, messages: list[dict]) -> st
 
 
 async def _call_groq(api_key: str, model: str, messages: list[dict]) -> str:
-    async with httpx.AsyncClient(timeout=90) as http:
+    async with httpx.AsyncClient(timeout=55) as http:
         r = await http.post(
             "https://api.groq.com/openai/v1/chat/completions",
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
@@ -435,6 +452,19 @@ TOOL_SYSTEM_PROMPTS = {
 async def run_ai(user: dict, payload: AIRunIn) -> tuple[str, str, str]:
     """Returns (content, provider_used, model_used)."""
     keys = _resolve_keys(user)
+
+    # Short-circuit BEFORE any network call when nothing is configured.
+    # This avoids long-running httpx attempts that the edge proxy can
+    # rewrite to a generic 502, and gives the UI a clean structured error.
+    if not keys["openrouter"] and not keys["groq"]:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "No AI provider configured. Add an OpenRouter or Groq API key in "
+                "Settings → API Keys, or set OPENROUTER_API_KEY / GROQ_API_KEY in backend/.env."
+            ),
+        )
+
     preferred = payload.provider or user.get("default_provider") or "openrouter"
     order = [preferred, "groq" if preferred == "openrouter" else "openrouter"]
 
@@ -472,10 +502,12 @@ async def run_ai(user: dict, payload: AIRunIn) -> tuple[str, str, str]:
                 logger.warning("Groq failed: %s", exc)
                 last_err = str(exc)
 
+    # Use 400 (not 502) so the edge proxy never replaces our JSON body
+    # with a generic Cloudflare HTML 502 page.
     raise HTTPException(
-        status_code=502,
+        status_code=400,
         detail=(
-            "All AI providers failed. Add an OpenRouter or Groq API key in Settings → API Keys. "
+            "All AI providers failed. Please verify your OpenRouter / Groq API keys. "
             f"Last error: {last_err}"
         ),
     )

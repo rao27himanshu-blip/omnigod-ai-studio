@@ -3,6 +3,7 @@ import { PaperPlaneRight, Plus, Trash, ChatCircleDots, Sparkle, Code } from "@ph
 import { api } from "@/lib/api";
 import { MessageBubble } from "@/components/MessageBubble";
 import { ModelPicker } from "@/components/ModelPicker";
+import { ProviderHealthBanner } from "@/components/ProviderHealthBanner";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 
@@ -217,6 +218,8 @@ export function ToolWorkspace({ tool }) {
             }}
           />
         </header>
+
+        <ProviderHealthBanner />
 
         <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 md:px-8 py-6">
           <div className="max-w-3xl mx-auto space-y-6">
