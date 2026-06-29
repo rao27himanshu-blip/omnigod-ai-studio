@@ -191,25 +191,20 @@ async def get_current_user(
     if not token:
         raise HTTPException(status_code=401, detail="Not authenticated")
 
-    # Validate against persisted session
+    # Validate against persisted session row. We deliberately do NOT
+    # fall back to plain JWT decoding so that logout (which deletes the
+    # row) truly revokes the token for both cookie and bearer clients.
     session = await db.user_sessions.find_one({"session_token": token}, {"_id": 0})
     if not session:
-        # Try as a JWT (email/password sessions may be JWT only)
-        try:
-            payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALG])
-            user_id = payload["sub"]
-        except Exception as exc:  # noqa: BLE001
-            raise HTTPException(status_code=401, detail="Invalid session") from exc
-    else:
-        # Check expiry
-        expires_at = session["expires_at"]
-        if isinstance(expires_at, str):
-            expires_at = datetime.fromisoformat(expires_at)
-        if expires_at.tzinfo is None:
-            expires_at = expires_at.replace(tzinfo=timezone.utc)
-        if expires_at < now_utc():
-            raise HTTPException(status_code=401, detail="Session expired")
-        user_id = session["user_id"]
+        raise HTTPException(status_code=401, detail="Invalid session")
+    expires_at = session["expires_at"]
+    if isinstance(expires_at, str):
+        expires_at = datetime.fromisoformat(expires_at)
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at < now_utc():
+        raise HTTPException(status_code=401, detail="Session expired")
+    user_id = session["user_id"]
 
     user = await db.users.find_one({"user_id": user_id}, {"_id": 0})
     if not user:
