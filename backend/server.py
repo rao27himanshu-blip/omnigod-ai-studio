@@ -1,88 +1,651 @@
-from fastapi import FastAPI, APIRouter
-from dotenv import load_dotenv
-from starlette.middleware.cors import CORSMiddleware
-from motor.motor_asyncio import AsyncIOMotorClient
-import os
+"""OmniGod AI Studio — FastAPI Backend.
+
+Provides authentication (Emergent Google OAuth + email/password JWT),
+per-user API key storage (Groq / OpenRouter), conversation history, and
+AI tool endpoints (chat, prompt improver, code generator).
+"""
+
 import logging
-from pathlib import Path
-from pydantic import BaseModel, Field, ConfigDict
-from typing import List
+import os
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Annotated, Any, List, Literal, Optional
 
+import bcrypt
+import httpx
+import jwt
+from dotenv import load_dotenv
+from fastapi import APIRouter, Cookie, Depends, FastAPI, Header, HTTPException, Request, Response
+from motor.motor_asyncio import AsyncIOMotorClient
+from pydantic import BaseModel, EmailStr, Field
+from starlette.middleware.cors import CORSMiddleware
 
+# ---------------------------------------------------------------------------
+# Setup
+# ---------------------------------------------------------------------------
 ROOT_DIR = Path(__file__).parent
-load_dotenv(ROOT_DIR / '.env')
+load_dotenv(ROOT_DIR / ".env")
 
-# MongoDB connection
-mongo_url = os.environ['MONGO_URL']
+logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
+logger = logging.getLogger("omnigod")
+
+mongo_url = os.environ["MONGO_URL"]
 client = AsyncIOMotorClient(mongo_url)
-db = client[os.environ['DB_NAME']]
+db = client[os.environ["DB_NAME"]]
 
-# Create the main app without a prefix
-app = FastAPI()
+JWT_SECRET = os.environ.get("JWT_SECRET", "dev-secret")
+JWT_ALG = "HS256"
+SESSION_DAYS = 7
+EMERGENT_AUTH_URL = os.environ.get("EMERGENT_AUTH_URL")
 
-# Create a router with the /api prefix
-api_router = APIRouter(prefix="/api")
+app = FastAPI(title="OmniGod AI Studio")
+api = APIRouter(prefix="/api")
 
 
-# Define Models
-class StatusCheck(BaseModel):
-    model_config = ConfigDict(extra="ignore")  # Ignore MongoDB's _id field
-    
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+def now_utc() -> datetime:
+    return datetime.now(timezone.utc)
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
 
-# Add your routes to the router instead of directly to app
-@api_router.get("/")
+def new_id(prefix: str) -> str:
+    return f"{prefix}_{uuid.uuid4().hex[:16]}"
+
+
+def hash_password(pw: str) -> str:
+    return bcrypt.hashpw(pw.encode(), bcrypt.gensalt()).decode()
+
+
+def verify_password(pw: str, hashed: str) -> bool:
+    try:
+        return bcrypt.checkpw(pw.encode(), hashed.encode())
+    except Exception:
+        return False
+
+
+def issue_session_token(user_id: str) -> str:
+    payload = {
+        "sub": user_id,
+        "iat": int(now_utc().timestamp()),
+        "exp": int((now_utc() + timedelta(days=SESSION_DAYS)).timestamp()),
+        "jti": uuid.uuid4().hex,
+    }
+    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALG)
+
+
+async def store_session(user_id: str, token: str) -> None:
+    await db.user_sessions.insert_one(
+        {
+            "user_id": user_id,
+            "session_token": token,
+            "expires_at": (now_utc() + timedelta(days=SESSION_DAYS)).isoformat(),
+            "created_at": now_utc().isoformat(),
+        }
+    )
+
+
+def set_session_cookie(response: Response, token: str) -> None:
+    response.set_cookie(
+        key="session_token",
+        value=token,
+        max_age=SESSION_DAYS * 24 * 3600,
+        httponly=True,
+        secure=True,
+        samesite="none",
+        path="/",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Models
+# ---------------------------------------------------------------------------
+class UserPublic(BaseModel):
+    user_id: str
+    email: str
+    name: str
+    picture: Optional[str] = None
+    auth_provider: str = "email"
+    plan: str = "free"
+    created_at: str
+    has_groq_key: bool = False
+    has_openrouter_key: bool = False
+    default_provider: str = "openrouter"
+    default_model: Optional[str] = None
+
+
+class RegisterIn(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=6, max_length=128)
+    name: str = Field(min_length=1, max_length=80)
+
+
+class LoginIn(BaseModel):
+    email: EmailStr
+    password: str
+
+
+class SessionIn(BaseModel):
+    session_id: str
+
+
+class ApiKeysIn(BaseModel):
+    groq_api_key: Optional[str] = None
+    openrouter_api_key: Optional[str] = None
+    default_provider: Optional[Literal["openrouter", "groq"]] = None
+    default_model: Optional[str] = None
+
+
+class ProfileUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, max_length=80)
+    picture: Optional[str] = None
+
+
+class ChatMessage(BaseModel):
+    role: Literal["system", "user", "assistant"]
+    content: str
+
+
+class AIRunIn(BaseModel):
+    tool: Literal["chat", "prompt_improver", "code_generator"]
+    conversation_id: Optional[str] = None
+    messages: List[ChatMessage]
+    model: Optional[str] = None
+    provider: Optional[Literal["openrouter", "groq"]] = None
+    language: Optional[str] = None  # for code generator
+
+
+class ConversationCreate(BaseModel):
+    tool: Literal["chat", "prompt_improver", "code_generator"]
+    title: Optional[str] = None
+
+
+def serialize_user(doc: dict) -> UserPublic:
+    return UserPublic(
+        user_id=doc["user_id"],
+        email=doc["email"],
+        name=doc.get("name", ""),
+        picture=doc.get("picture"),
+        auth_provider=doc.get("auth_provider", "email"),
+        plan=doc.get("plan", "free"),
+        created_at=doc.get("created_at", now_utc().isoformat()),
+        has_groq_key=bool(doc.get("groq_api_key")),
+        has_openrouter_key=bool(doc.get("openrouter_api_key")),
+        default_provider=doc.get("default_provider", "openrouter"),
+        default_model=doc.get("default_model"),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Auth dependency
+# ---------------------------------------------------------------------------
+async def get_current_user(
+    request: Request,
+    session_token: Annotated[Optional[str], Cookie()] = None,
+    authorization: Annotated[Optional[str], Header()] = None,
+) -> dict:
+    token: Optional[str] = session_token
+    if not token and authorization and authorization.lower().startswith("bearer "):
+        token = authorization.split(" ", 1)[1].strip()
+    if not token:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    # Validate against persisted session
+    session = await db.user_sessions.find_one({"session_token": token}, {"_id": 0})
+    if not session:
+        # Try as a JWT (email/password sessions may be JWT only)
+        try:
+            payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALG])
+            user_id = payload["sub"]
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=401, detail="Invalid session") from exc
+    else:
+        # Check expiry
+        expires_at = session["expires_at"]
+        if isinstance(expires_at, str):
+            expires_at = datetime.fromisoformat(expires_at)
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        if expires_at < now_utc():
+            raise HTTPException(status_code=401, detail="Session expired")
+        user_id = session["user_id"]
+
+    user = await db.users.find_one({"user_id": user_id}, {"_id": 0})
+    if not user:
+        raise HTTPException(status_code=401, detail="User not found")
+    return user
+
+
+# ---------------------------------------------------------------------------
+# Auth endpoints
+# ---------------------------------------------------------------------------
+@api.post("/auth/register", response_model=UserPublic)
+async def register(payload: RegisterIn, response: Response):
+    existing = await db.users.find_one({"email": payload.email.lower()}, {"_id": 0})
+    if existing:
+        raise HTTPException(status_code=409, detail="Email already registered")
+    user_id = new_id("user")
+    doc = {
+        "user_id": user_id,
+        "email": payload.email.lower(),
+        "name": payload.name,
+        "password_hash": hash_password(payload.password),
+        "auth_provider": "email",
+        "plan": "free",
+        "created_at": now_utc().isoformat(),
+        "default_provider": "openrouter",
+        "default_model": os.environ.get("OPENROUTER_DEFAULT_MODEL"),
+    }
+    await db.users.insert_one(doc)
+    token = issue_session_token(user_id)
+    await store_session(user_id, token)
+    set_session_cookie(response, token)
+    return serialize_user(doc)
+
+
+@api.post("/auth/login", response_model=UserPublic)
+async def login(payload: LoginIn, response: Response):
+    user = await db.users.find_one({"email": payload.email.lower()}, {"_id": 0})
+    if not user or not user.get("password_hash") or not verify_password(payload.password, user["password_hash"]):
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+    token = issue_session_token(user["user_id"])
+    await store_session(user["user_id"], token)
+    set_session_cookie(response, token)
+    return serialize_user(user)
+
+
+@api.post("/auth/session", response_model=UserPublic)
+async def google_session(payload: SessionIn, response: Response):
+    """Exchange Emergent OAuth session_id for an app session."""
+    if not EMERGENT_AUTH_URL:
+        raise HTTPException(status_code=500, detail="Emergent auth not configured")
+    async with httpx.AsyncClient(timeout=15) as http:
+        r = await http.get(EMERGENT_AUTH_URL, headers={"X-Session-ID": payload.session_id})
+    if r.status_code != 200:
+        raise HTTPException(status_code=401, detail="Invalid session_id")
+    data = r.json()
+    email = data["email"].lower()
+    session_token = data["session_token"]
+
+    user = await db.users.find_one({"email": email}, {"_id": 0})
+    if not user:
+        user_id = new_id("user")
+        user = {
+            "user_id": user_id,
+            "email": email,
+            "name": data.get("name") or email.split("@")[0],
+            "picture": data.get("picture"),
+            "auth_provider": "google",
+            "plan": "free",
+            "created_at": now_utc().isoformat(),
+            "default_provider": "openrouter",
+            "default_model": os.environ.get("OPENROUTER_DEFAULT_MODEL"),
+        }
+        await db.users.insert_one(user)
+    else:
+        # Update profile picture/name from Google
+        await db.users.update_one(
+            {"user_id": user["user_id"]},
+            {"$set": {"name": data.get("name") or user.get("name"), "picture": data.get("picture")}},
+        )
+        user["name"] = data.get("name") or user.get("name")
+        user["picture"] = data.get("picture")
+
+    await store_session(user["user_id"], session_token)
+    set_session_cookie(response, session_token)
+    return serialize_user(user)
+
+
+@api.get("/auth/me", response_model=UserPublic)
+async def auth_me(user: dict = Depends(get_current_user)):
+    return serialize_user(user)
+
+
+@api.post("/auth/logout")
+async def logout(
+    response: Response,
+    session_token: Annotated[Optional[str], Cookie()] = None,
+    authorization: Annotated[Optional[str], Header()] = None,
+):
+    token = session_token
+    if not token and authorization and authorization.lower().startswith("bearer "):
+        token = authorization.split(" ", 1)[1].strip()
+    if token:
+        await db.user_sessions.delete_many({"session_token": token})
+    response.delete_cookie("session_token", path="/")
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# User profile / API keys
+# ---------------------------------------------------------------------------
+@api.patch("/users/me", response_model=UserPublic)
+async def update_profile(payload: ProfileUpdate, user: dict = Depends(get_current_user)):
+    updates = {k: v for k, v in payload.model_dump(exclude_none=True).items()}
+    if updates:
+        await db.users.update_one({"user_id": user["user_id"]}, {"$set": updates})
+    fresh = await db.users.find_one({"user_id": user["user_id"]}, {"_id": 0})
+    return serialize_user(fresh)
+
+
+@api.patch("/users/me/api-keys", response_model=UserPublic)
+async def update_api_keys(payload: ApiKeysIn, user: dict = Depends(get_current_user)):
+    updates: dict[str, Any] = {}
+    if payload.groq_api_key is not None:
+        updates["groq_api_key"] = payload.groq_api_key.strip() or None
+    if payload.openrouter_api_key is not None:
+        updates["openrouter_api_key"] = payload.openrouter_api_key.strip() or None
+    if payload.default_provider is not None:
+        updates["default_provider"] = payload.default_provider
+    if payload.default_model is not None:
+        updates["default_model"] = payload.default_model.strip() or None
+    if updates:
+        await db.users.update_one({"user_id": user["user_id"]}, {"$set": updates})
+    fresh = await db.users.find_one({"user_id": user["user_id"]}, {"_id": 0})
+    return serialize_user(fresh)
+
+
+# ---------------------------------------------------------------------------
+# AI providers
+# ---------------------------------------------------------------------------
+OPENROUTER_MODELS = [
+    {"id": "openai/gpt-4o-mini", "label": "GPT-4o Mini", "provider": "openrouter"},
+    {"id": "openai/gpt-4o", "label": "GPT-4o", "provider": "openrouter"},
+    {"id": "anthropic/claude-3.5-sonnet", "label": "Claude 3.5 Sonnet", "provider": "openrouter"},
+    {"id": "anthropic/claude-3-haiku", "label": "Claude 3 Haiku", "provider": "openrouter"},
+    {"id": "google/gemini-pro-1.5", "label": "Gemini 1.5 Pro", "provider": "openrouter"},
+    {"id": "meta-llama/llama-3.3-70b-instruct", "label": "Llama 3.3 70B", "provider": "openrouter"},
+    {"id": "deepseek/deepseek-chat", "label": "DeepSeek Chat", "provider": "openrouter"},
+    {"id": "mistralai/mistral-large", "label": "Mistral Large", "provider": "openrouter"},
+]
+
+GROQ_MODELS = [
+    {"id": "llama-3.3-70b-versatile", "label": "Llama 3.3 70B (Groq)", "provider": "groq"},
+    {"id": "llama-3.1-8b-instant", "label": "Llama 3.1 8B Instant (Groq)", "provider": "groq"},
+    {"id": "mixtral-8x7b-32768", "label": "Mixtral 8x7B (Groq)", "provider": "groq"},
+    {"id": "gemma2-9b-it", "label": "Gemma 2 9B (Groq)", "provider": "groq"},
+]
+
+
+@api.get("/ai/models")
+async def list_models(user: dict = Depends(get_current_user)):
+    return {
+        "openrouter": OPENROUTER_MODELS,
+        "groq": GROQ_MODELS,
+        "default_provider": user.get("default_provider", "openrouter"),
+        "default_model": user.get("default_model") or os.environ.get("OPENROUTER_DEFAULT_MODEL"),
+    }
+
+
+def _resolve_keys(user: dict) -> dict[str, Optional[str]]:
+    return {
+        "openrouter": user.get("openrouter_api_key") or os.environ.get("OPENROUTER_API_KEY") or None,
+        "groq": user.get("groq_api_key") or os.environ.get("GROQ_API_KEY") or None,
+    }
+
+
+async def _call_openrouter(api_key: str, model: str, messages: list[dict]) -> str:
+    async with httpx.AsyncClient(timeout=90) as http:
+        r = await http.post(
+            "https://openrouter.ai/api/v1/chat/completions",
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+                "HTTP-Referer": "https://omnigod.ai",
+                "X-Title": "OmniGod AI Studio",
+            },
+            json={"model": model, "messages": messages},
+        )
+    if r.status_code >= 400:
+        raise RuntimeError(f"OpenRouter {r.status_code}: {r.text[:400]}")
+    data = r.json()
+    return data["choices"][0]["message"]["content"]
+
+
+async def _call_groq(api_key: str, model: str, messages: list[dict]) -> str:
+    async with httpx.AsyncClient(timeout=90) as http:
+        r = await http.post(
+            "https://api.groq.com/openai/v1/chat/completions",
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            json={"model": model, "messages": messages},
+        )
+    if r.status_code >= 400:
+        raise RuntimeError(f"Groq {r.status_code}: {r.text[:400]}")
+    data = r.json()
+    return data["choices"][0]["message"]["content"]
+
+
+TOOL_SYSTEM_PROMPTS = {
+    "chat": (
+        "You are OmniGod, a precise, friendly AI assistant. Respond in clear, well-formatted "
+        "Markdown. Use headings, bullet points and code blocks where helpful."
+    ),
+    "prompt_improver": (
+        "You are a world-class prompt engineer. Take the user's raw prompt and rewrite it into a "
+        "highly effective prompt for large language models. Return Markdown with two sections:\n\n"
+        "## Improved Prompt\n```\n<the improved prompt>\n```\n\n"
+        "## Why this works\nA short bulleted explanation of the changes."
+    ),
+    "code_generator": (
+        "You are an expert software engineer. Generate clean, production-ready, well-commented code "
+        "based on the user's request. Always include:\n"
+        "1. A short explanation of the approach.\n"
+        "2. The final code in a fenced code block with the correct language tag.\n"
+        "3. Any setup or usage notes if relevant."
+    ),
+}
+
+
+async def run_ai(user: dict, payload: AIRunIn) -> tuple[str, str, str]:
+    """Returns (content, provider_used, model_used)."""
+    keys = _resolve_keys(user)
+    preferred = payload.provider or user.get("default_provider") or "openrouter"
+    order = [preferred, "groq" if preferred == "openrouter" else "openrouter"]
+
+    sys_prompt = TOOL_SYSTEM_PROMPTS[payload.tool]
+    if payload.tool == "code_generator" and payload.language:
+        sys_prompt += f"\n\nPreferred language: {payload.language}."
+
+    msgs = [{"role": "system", "content": sys_prompt}]
+    msgs.extend([m.model_dump() for m in payload.messages])
+
+    last_err: Optional[str] = None
+    for provider in order:
+        api_key = keys.get(provider)
+        if not api_key:
+            last_err = f"Missing API key for {provider}"
+            continue
+        if provider == "openrouter":
+            model = payload.model if (payload.model and "/" in payload.model) else (
+                user.get("default_model") if user.get("default_provider") == "openrouter" else None
+            ) or os.environ.get("OPENROUTER_DEFAULT_MODEL", "openai/gpt-4o-mini")
+            try:
+                content = await _call_openrouter(api_key, model, msgs)
+                return content, "openrouter", model
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("OpenRouter failed: %s", exc)
+                last_err = str(exc)
+        else:
+            model = payload.model if (payload.model and "/" not in payload.model) else (
+                user.get("default_model") if user.get("default_provider") == "groq" else None
+            ) or os.environ.get("GROQ_DEFAULT_MODEL", "llama-3.3-70b-versatile")
+            try:
+                content = await _call_groq(api_key, model, msgs)
+                return content, "groq", model
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Groq failed: %s", exc)
+                last_err = str(exc)
+
+    raise HTTPException(
+        status_code=502,
+        detail=(
+            "All AI providers failed. Add an OpenRouter or Groq API key in Settings → API Keys. "
+            f"Last error: {last_err}"
+        ),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Conversations
+# ---------------------------------------------------------------------------
+@api.get("/conversations")
+async def list_conversations(
+    tool: Optional[str] = None, user: dict = Depends(get_current_user)
+):
+    q: dict[str, Any] = {"user_id": user["user_id"]}
+    if tool:
+        q["tool"] = tool
+    rows = (
+        await db.conversations.find(q, {"_id": 0})
+        .sort("updated_at", -1)
+        .to_list(200)
+    )
+    return rows
+
+
+@api.post("/conversations")
+async def create_conversation(payload: ConversationCreate, user: dict = Depends(get_current_user)):
+    conv = {
+        "conversation_id": new_id("conv"),
+        "user_id": user["user_id"],
+        "tool": payload.tool,
+        "title": payload.title or "New conversation",
+        "messages": [],
+        "created_at": now_utc().isoformat(),
+        "updated_at": now_utc().isoformat(),
+    }
+    await db.conversations.insert_one(conv)
+    conv.pop("_id", None)
+    return conv
+
+
+@api.get("/conversations/{conversation_id}")
+async def get_conversation(conversation_id: str, user: dict = Depends(get_current_user)):
+    conv = await db.conversations.find_one(
+        {"conversation_id": conversation_id, "user_id": user["user_id"]}, {"_id": 0}
+    )
+    if not conv:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return conv
+
+
+@api.delete("/conversations/{conversation_id}")
+async def delete_conversation(conversation_id: str, user: dict = Depends(get_current_user)):
+    res = await db.conversations.delete_one(
+        {"conversation_id": conversation_id, "user_id": user["user_id"]}
+    )
+    if not res.deleted_count:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# AI run endpoint (chat / prompt improver / code generator)
+# ---------------------------------------------------------------------------
+@api.post("/ai/run")
+async def ai_run(payload: AIRunIn, user: dict = Depends(get_current_user)):
+    if not payload.messages:
+        raise HTTPException(status_code=400, detail="messages cannot be empty")
+    last_user = next((m for m in reversed(payload.messages) if m.role == "user"), None)
+
+    # Ensure conversation exists
+    conv_id = payload.conversation_id
+    if conv_id:
+        conv = await db.conversations.find_one(
+            {"conversation_id": conv_id, "user_id": user["user_id"]}, {"_id": 0}
+        )
+        if not conv:
+            raise HTTPException(status_code=404, detail="Conversation not found")
+    else:
+        conv = {
+            "conversation_id": new_id("conv"),
+            "user_id": user["user_id"],
+            "tool": payload.tool,
+            "title": (last_user.content[:60] + "…") if last_user and len(last_user.content) > 60 else (last_user.content if last_user else "New conversation"),
+            "messages": [],
+            "created_at": now_utc().isoformat(),
+            "updated_at": now_utc().isoformat(),
+        }
+        await db.conversations.insert_one(conv)
+        conv_id = conv["conversation_id"]
+
+    content, provider_used, model_used = await run_ai(user, payload)
+
+    # Persist new user message(s) + assistant response
+    stored_msgs = list(conv.get("messages", []))
+    # append only the latest user message to avoid duplicates if client sent full history
+    if last_user:
+        stored_msgs.append(
+            {
+                "role": "user",
+                "content": last_user.content,
+                "created_at": now_utc().isoformat(),
+            }
+        )
+    stored_msgs.append(
+        {
+            "role": "assistant",
+            "content": content,
+            "provider": provider_used,
+            "model": model_used,
+            "created_at": now_utc().isoformat(),
+        }
+    )
+    await db.conversations.update_one(
+        {"conversation_id": conv_id, "user_id": user["user_id"]},
+        {"$set": {"messages": stored_msgs, "updated_at": now_utc().isoformat()}},
+    )
+
+    return {
+        "conversation_id": conv_id,
+        "content": content,
+        "provider": provider_used,
+        "model": model_used,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Dashboard stats
+# ---------------------------------------------------------------------------
+@api.get("/stats/overview")
+async def stats_overview(user: dict = Depends(get_current_user)):
+    pipeline = [
+        {"$match": {"user_id": user["user_id"]}},
+        {"$group": {"_id": "$tool", "count": {"$sum": 1}, "messages": {"$sum": {"$size": "$messages"}}}},
+    ]
+    rows = await db.conversations.aggregate(pipeline).to_list(50)
+    by_tool = {r["_id"]: {"conversations": r["count"], "messages": r["messages"]} for r in rows}
+    total_conv = sum(v["conversations"] for v in by_tool.values())
+    total_msg = sum(v["messages"] for v in by_tool.values())
+    recent = (
+        await db.conversations.find({"user_id": user["user_id"]}, {"_id": 0, "messages": 0})
+        .sort("updated_at", -1)
+        .to_list(5)
+    )
+    return {
+        "total_conversations": total_conv,
+        "total_messages": total_msg,
+        "by_tool": by_tool,
+        "recent": recent,
+    }
+
+
+@api.get("/")
 async def root():
-    return {"message": "Hello World"}
+    return {"app": "OmniGod AI Studio", "status": "ok", "time": now_utc().isoformat()}
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.model_dump()
-    status_obj = StatusCheck(**status_dict)
-    
-    # Convert to dict and serialize datetime to ISO string for MongoDB
-    doc = status_obj.model_dump()
-    doc['timestamp'] = doc['timestamp'].isoformat()
-    
-    _ = await db.status_checks.insert_one(doc)
-    return status_obj
 
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    # Exclude MongoDB's _id field from the query results
-    status_checks = await db.status_checks.find({}, {"_id": 0}).to_list(1000)
-    
-    # Convert ISO string timestamps back to datetime objects
-    for check in status_checks:
-        if isinstance(check['timestamp'], str):
-            check['timestamp'] = datetime.fromisoformat(check['timestamp'])
-    
-    return status_checks
-
-# Include the router in the main app
-app.include_router(api_router)
+app.include_router(api)
 
 app.add_middleware(
     CORSMiddleware,
     allow_credentials=True,
-    allow_origins=os.environ.get('CORS_ORIGINS', '*').split(','),
+    allow_origins=os.environ.get("CORS_ORIGINS", "*").split(","),
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
