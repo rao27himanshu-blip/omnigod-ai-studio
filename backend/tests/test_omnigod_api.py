@@ -754,3 +754,181 @@ class TestNewToolsLiveAPI:
         c = r.json().get("content", "")
         assert "## Optimized prompt" in c, f"missing Optimized prompt section. content[:400]={c[:400]}"
         assert "## Variations" in c, f"missing Variations section. content[:400]={c[:400]}"
+
+
+
+# ====================================================================
+# v2 Batch B — Multi-step Agents + Workflow conditional + templates
+# ====================================================================
+
+class TestWorkflowTemplates:
+    def test_list_templates_unauthenticated(self):
+        r = requests.get(f"{API}/workflows/templates", timeout=20)
+        assert r.status_code == 401
+
+    def test_list_templates_authenticated(self, smoke_session):
+        r = smoke_session.get(f"{API}/workflows/templates", timeout=20)
+        assert r.status_code == 200, f"{r.status_code}: {r.text[:200]}"
+        data = r.json()
+        assert isinstance(data, list)
+        assert len(data) >= 3, f"expected at least 3 templates, got {len(data)}"
+        for t in data:
+            assert "template_id" in t
+            assert "name" in t and t["name"]
+            assert "category" in t
+            assert isinstance(t["steps"], list) and len(t["steps"]) >= 2
+            for s in t["steps"]:
+                assert s["step_id"].startswith("step_")
+                assert "tool" in s and "prompt_template" in s
+                # condition is always present and defaults to "always"
+                assert s["condition"]["type"] == "always"
+
+
+class TestWorkflowConditionalBranching:
+    @pytest.fixture
+    def wf_owner_session(self):
+        """A dedicated user session for workflow tests so we never collide with the smoke account."""
+        s = requests.Session()
+        email = f"wfowner_{uuid.uuid4().hex[:8]}@example.com"
+        r = s.post(
+            f"{API}/auth/register",
+            json={"email": email, "password": "abc123", "name": "WF Owner"},
+            timeout=20,
+        )
+        assert r.status_code == 200, f"register failed: {r.status_code} {r.text}"
+        return s
+
+    def test_create_workflow_with_condition_field(self, wf_owner_session):
+        s = wf_owner_session
+        r = s.post(
+            f"{API}/workflows",
+            json={
+                "name": "Conditional WF",
+                "description": "Skip last step if previous contains 'skipme'",
+                "steps": [
+                    {
+                        "step_id": "step_a1",
+                        "tool": "chat",
+                        "prompt_template": "Say {{input}}",
+                        "config": {},
+                        "condition": {"type": "always"},
+                    },
+                    {
+                        "step_id": "step_b2",
+                        "tool": "chat",
+                        "prompt_template": "Continue: {{previous}}",
+                        "config": {},
+                        "condition": {"type": "not_contains", "pattern": "skipme"},
+                    },
+                ],
+            },
+            timeout=20,
+        )
+        assert r.status_code == 200, f"{r.status_code}: {r.text[:300]}"
+        wf = r.json()
+        assert wf["steps"][1]["condition"]["type"] == "not_contains"
+        assert wf["steps"][1]["condition"]["pattern"] == "skipme"
+
+        # Workflow listing returns it
+        listed = s.get(f"{API}/workflows", timeout=20).json()
+        ids = [w["workflow_id"] for w in listed]
+        assert wf["workflow_id"] in ids
+
+        # Delete cleanly
+        d = s.delete(f"{API}/workflows/{wf['workflow_id']}", timeout=20)
+        assert d.status_code == 200
+
+    def test_invalid_condition_type_is_rejected(self, wf_owner_session):
+        r = wf_owner_session.post(
+            f"{API}/workflows",
+            json={
+                "name": "Bad cond",
+                "steps": [
+                    {
+                        "step_id": "x",
+                        "tool": "chat",
+                        "prompt_template": "x",
+                        "config": {},
+                        "condition": {"type": "sometimes", "pattern": "x"},
+                    }
+                ],
+            },
+            timeout=20,
+        )
+        assert r.status_code == 422
+
+    def test_workflow_run_short_circuits_without_keys(self, wf_owner_session):
+        s = wf_owner_session
+        r = s.post(
+            f"{API}/workflows",
+            json={
+                "name": "no-keys",
+                "steps": [
+                    {
+                        "step_id": "s1",
+                        "tool": "chat",
+                        "prompt_template": "Say {{input}}",
+                        "config": {},
+                        "condition": {"type": "always"},
+                    }
+                ],
+            },
+            timeout=20,
+        )
+        assert r.status_code == 200
+        wf_id = r.json()["workflow_id"]
+        try:
+            run = s.post(f"{API}/workflows/{wf_id}/run", json={"input": "hello"}, timeout=20)
+            assert run.status_code == 400
+            assert "No AI provider configured" in run.json().get("detail", "")
+        finally:
+            s.delete(f"{API}/workflows/{wf_id}", timeout=20)
+
+
+class TestAgentsRunSSE:
+    def test_agents_unauthenticated(self):
+        r = requests.post(
+            f"{API}/agents/run",
+            json={"agent": "agent_research", "goal": "anything"},
+            timeout=20,
+        )
+        assert r.status_code == 401
+
+    def test_agents_invalid_agent_rejected(self, smoke_session):
+        r = smoke_session.post(
+            f"{API}/agents/run",
+            json={"agent": "not_an_agent", "goal": "hello"},
+            timeout=20,
+        )
+        assert r.status_code == 422
+
+    def test_agents_run_streams_started_and_errors_without_keys(self, smoke_session):
+        # Stream and collect the first few SSE events. Smoke user has no keys,
+        # so we expect "started" then an "error" event with HTTP 400 detail.
+        r = smoke_session.post(
+            f"{API}/agents/run",
+            json={"agent": "agent_research", "goal": "Probe the error path"},
+            stream=True,
+            timeout=30,
+        )
+        assert r.status_code == 200
+        assert "text/event-stream" in r.headers.get("Content-Type", "")
+        events = []
+        for line in r.iter_lines(decode_unicode=True):
+            if not line:
+                continue
+            if line.startswith("data: "):
+                import json as _j
+                try:
+                    events.append(_j.loads(line[6:]))
+                except Exception:
+                    pass
+            if len(events) >= 4:
+                break
+        r.close()
+        types = [e["type"] for e in events]
+        assert "started" in types, f"events: {events}"
+        # Either we got the error directly, or after the planning phase
+        assert "error" in types, f"events: {events}"
+        err_evt = next(e for e in events if e["type"] == "error")
+        assert "No AI provider configured" in err_evt["detail"]

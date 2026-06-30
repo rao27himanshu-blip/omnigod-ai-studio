@@ -17,6 +17,8 @@ import Tools from "@/pages/Tools";
 import Settings from "@/pages/Settings";
 import Profile from "@/pages/Profile";
 import ApiKeys from "@/pages/ApiKeys";
+import Agents from "@/pages/Agents";
+import Workflows from "@/pages/Workflows";
 
 function RouterRoot() {
   const location = useLocation();
@@ -46,6 +48,9 @@ function RouterRoot() {
         <Route path="image-prompt" element={<ImagePrompt />} />
         <Route path="history" element={<ChatHistory />} />
         <Route path="tools" element={<Tools />} />
+        <Route path="agents" element={<Agents />} />
+        <Route path="agents/:slug" element={<Agents />} />
+        <Route path="workflows" element={<Workflows />} />
         <Route path="settings" element={<Settings />} />
         <Route path="profile" element={<Profile />} />
         <Route path="api-keys" element={<ApiKeys />} />

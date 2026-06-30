@@ -19,11 +19,11 @@ const ACTIVE = [
   { title: "Blog Writer", desc: "SEO blog posts with FAQ.", icon: Article, to: "/app/blog-writer" },
   { title: "YouTube Script", desc: "Long-form + Shorts scripts.", icon: YoutubeLogo, to: "/app/youtube-script" },
   { title: "Image Prompt", desc: "MJ / Flux / Imagen / Veo.", icon: Image, to: "/app/image-prompt" },
+  { title: "AI Agents", desc: "Multi-step Research / Content / Marketing / Coding.", icon: Robot, to: "/app/agents" },
+  { title: "Workflow Automation", desc: "Chain tools with conditional branching.", icon: FlowArrow, to: "/app/workflows" },
 ];
 
 const COMING_SOON = [
-  { title: "AI Agents", desc: "Research, Marketing, Content & Coding agents.", icon: Robot },
-  { title: "Workflow Automation", desc: "Chain tools into reusable multi-step flows.", icon: FlowArrow },
   { title: "Story Writer", desc: "Long-form fiction with character consistency.", icon: PencilLine },
 ];
 

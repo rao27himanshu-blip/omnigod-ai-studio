@@ -16,6 +16,8 @@ import {
   SignOut,
   List,
   X,
+  Robot,
+  FlowArrow,
 } from "@phosphor-icons/react";
 import { useAuth } from "@/context/AuthContext";
 import { cn } from "@/lib/utils";
@@ -28,6 +30,8 @@ const NAV = [
   { to: "/app/blog-writer", label: "Blog Writer", icon: Article, testId: "nav-blog" },
   { to: "/app/youtube-script", label: "YouTube Script", icon: YoutubeLogo, testId: "nav-youtube" },
   { to: "/app/image-prompt", label: "Image Prompt", icon: Image, testId: "nav-image" },
+  { to: "/app/agents", label: "AI Agents", icon: Robot, testId: "nav-agents" },
+  { to: "/app/workflows", label: "Workflows", icon: FlowArrow, testId: "nav-workflows" },
   { to: "/app/history", label: "Chat History", icon: ClockCounterClockwise, testId: "nav-history" },
   { to: "/app/tools", label: "AI Tools", icon: Stack, testId: "nav-tools" },
 ];

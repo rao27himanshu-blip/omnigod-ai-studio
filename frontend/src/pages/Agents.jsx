@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { Robot, ArrowRight } from "@phosphor-icons/react";
 import { TOOLS, AGENT_KEYS } from "@/lib/tools";
-import { ToolWorkspace } from "@/components/ToolWorkspace";
+import { AgentRunner } from "@/components/AgentRunner";
 
 const SLUG_TO_KEY = {
   research: "agent_research",
@@ -15,9 +15,9 @@ export default function Agents() {
   const params = useParams();
   const key = SLUG_TO_KEY[params.slug];
 
-  // Agent workspace
+  // Agent workspace (multi-step runner)
   if (key) {
-    return <ToolWorkspace tool={key} />;
+    return <AgentRunner tool={key} />;
   }
 
   // Agent gallery

@@ -16,7 +16,12 @@ import bcrypt
 import httpx
 import jwt
 from dotenv import load_dotenv
+import asyncio
+import json as _json
+import re as _re_mod
+
 from fastapi import APIRouter, Cookie, Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi.responses import StreamingResponse
 from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, EmailStr, Field
 from starlette.middleware.cors import CORSMiddleware
@@ -194,11 +199,17 @@ class TestConnectionIn(BaseModel):
     model: Optional[str] = None
 
 
+class WorkflowStepCondition(BaseModel):
+    type: Literal["always", "contains", "not_contains", "regex"] = "always"
+    pattern: Optional[str] = Field(default=None, max_length=500)
+
+
 class WorkflowStep(BaseModel):
     step_id: str
     tool: TOOL_KEYS
     prompt_template: str = Field(min_length=1, max_length=8000)
     config: dict[str, Any] = Field(default_factory=dict)
+    condition: Optional[WorkflowStepCondition] = None
 
 
 class WorkflowIn(BaseModel):
@@ -209,6 +220,21 @@ class WorkflowIn(BaseModel):
 
 class WorkflowRunIn(BaseModel):
     input: str = Field(min_length=1, max_length=4000)
+
+
+# Multi-step Agent run
+AGENT_KEYS_SET = {"agent_research", "agent_content", "agent_marketing", "agent_coding"}
+
+
+class AgentRunIn(BaseModel):
+    agent: Literal["agent_research", "agent_content", "agent_marketing", "agent_coding"]
+    goal: str = Field(min_length=1, max_length=4000)
+    conversation_id: Optional[str] = None
+    provider: Optional[Literal["openrouter", "groq"]] = None
+    model: Optional[str] = None
+    audience: Optional[str] = None
+    depth: Optional[Literal["Quick", "Standard", "Deep"]] = "Standard"
+    language: Optional[str] = None  # for coding agent stack
 
 
 def serialize_user(doc: dict) -> UserPublic:
@@ -890,6 +916,114 @@ async def list_workflows(user: dict = Depends(get_current_user)):
     return rows
 
 
+WORKFLOW_TEMPLATES: list[dict[str, Any]] = [
+    {
+        "template_id": "tpl_blog_pipeline",
+        "name": "Topic → SEO Blog Post",
+        "description": "Take a raw topic, research it, outline it, then write a full SEO blog post.",
+        "category": "content",
+        "steps": [
+            {
+                "tool": "agent_research",
+                "prompt_template": "Research the topic: {{input}}. Provide key facts, statistics worth citing, and a content angle.",
+                "config": {"depth": "Standard"},
+            },
+            {
+                "tool": "prompt_improver",
+                "prompt_template": "Turn the following research into a tight outline brief for an SEO blog post:\n\n{{previous}}",
+                "config": {},
+            },
+            {
+                "tool": "blog_writer",
+                "prompt_template": "Using this brief, write a publication-ready SEO blog post:\n\n{{previous}}",
+                "config": {"tone": "Professional", "word_count": 1200},
+            },
+        ],
+    },
+    {
+        "template_id": "tpl_youtube_pipeline",
+        "name": "Idea → YouTube Long-form Script",
+        "description": "From a raw video idea, research the angle, then write a long-form script.",
+        "category": "content",
+        "steps": [
+            {
+                "tool": "agent_research",
+                "prompt_template": "Research the YouTube video idea: {{input}}. Identify the strongest angle, three retention hooks, and 5 supporting facts.",
+                "config": {"depth": "Quick"},
+            },
+            {
+                "tool": "youtube_script",
+                "prompt_template": "Using this research, write a full long-form YouTube script:\n\n{{previous}}",
+                "config": {"format": "Long-form", "style": "Educational"},
+            },
+        ],
+    },
+    {
+        "template_id": "tpl_launch_marketing",
+        "name": "Product → Launch Marketing Kit",
+        "description": "Generate positioning, ad copy variants and an image prompt for a product launch.",
+        "category": "marketing",
+        "steps": [
+            {
+                "tool": "agent_marketing",
+                "prompt_template": "Produce a launch marketing plan for: {{input}}",
+                "config": {"depth": "Standard"},
+            },
+            {
+                "tool": "image_prompt",
+                "prompt_template": "Based on the brand positioning above, create a hero image prompt for the launch:\n\n{{previous}}",
+                "config": {"target_model": "Midjourney", "style": "Cinematic"},
+            },
+        ],
+    },
+    {
+        "template_id": "tpl_codegen_pipeline",
+        "name": "Spec → Code + Tests",
+        "description": "Turn a rough product spec into a precise PRD, then production code with tests.",
+        "category": "engineering",
+        "steps": [
+            {
+                "tool": "prompt_improver",
+                "prompt_template": "Rewrite this rough product spec into a precise engineering brief:\n\n{{input}}",
+                "config": {},
+            },
+            {
+                "tool": "agent_coding",
+                "prompt_template": "Implement the following engineering brief end-to-end with code and tests:\n\n{{previous}}",
+                "config": {"depth": "Deep"},
+            },
+        ],
+    },
+]
+
+
+@api.get("/workflows/templates")
+async def list_workflow_templates(user: dict = Depends(get_current_user)):
+    out = []
+    for t in WORKFLOW_TEMPLATES:
+        steps = []
+        for s in t["steps"]:
+            steps.append(
+                {
+                    "step_id": new_id("step"),
+                    "tool": s["tool"],
+                    "prompt_template": s["prompt_template"],
+                    "config": s.get("config", {}),
+                    "condition": {"type": "always"},
+                }
+            )
+        out.append(
+            {
+                "template_id": t["template_id"],
+                "name": t["name"],
+                "description": t["description"],
+                "category": t.get("category", "general"),
+                "steps": steps,
+            }
+        )
+    return out
+
+
 @api.post("/workflows")
 async def create_workflow(payload: WorkflowIn, user: dict = Depends(get_current_user)):
     wf = {
@@ -973,6 +1107,47 @@ async def run_workflow(
     previous_output = payload.input
 
     for idx, step in enumerate(wf["steps"], start=1):
+        # Evaluate condition (if any) against the previous step's output
+        cond = step.get("condition") or {"type": "always"}
+        ctype = cond.get("type", "always")
+        cpattern = (cond.get("pattern") or "").strip()
+        skip_step = False
+        skip_reason: Optional[str] = None
+        if ctype != "always" and cpattern:
+            haystack = previous_output or ""
+            try:
+                if ctype == "contains":
+                    skip_step = cpattern.lower() not in haystack.lower()
+                    if skip_step:
+                        skip_reason = f"previous output does not contain '{cpattern}'"
+                elif ctype == "not_contains":
+                    skip_step = cpattern.lower() in haystack.lower()
+                    if skip_step:
+                        skip_reason = f"previous output contains '{cpattern}'"
+                elif ctype == "regex":
+                    skip_step = _re_mod.search(cpattern, haystack) is None
+                    if skip_step:
+                        skip_reason = f"previous output does not match /{cpattern}/"
+            except _re_mod.error as exc:
+                error = f"Step {idx} ({step['tool']}) condition error: invalid regex — {exc}"
+                break
+
+        if skip_step:
+            results.append(
+                {
+                    "step_id": step["step_id"],
+                    "index": idx,
+                    "tool": step["tool"],
+                    "rendered_prompt": None,
+                    "output": None,
+                    "provider": None,
+                    "model": None,
+                    "skipped": True,
+                    "skip_reason": skip_reason,
+                }
+            )
+            continue
+
         # Build prompt by substituting {{input}} and {{previous}}.
         rendered = (
             step["prompt_template"]
@@ -998,6 +1173,7 @@ async def run_workflow(
                     "output": content,
                     "provider": provider_used,
                     "model": model_used,
+                    "skipped": False,
                 }
             )
             previous_output = content
@@ -1034,6 +1210,311 @@ async def list_workflow_runs(workflow_id: str, user: dict = Depends(get_current_
         .to_list(50)
     )
     return rows
+
+
+# ---------------------------------------------------------------------------
+# Multi-step AI Agents (SSE streaming)
+# ---------------------------------------------------------------------------
+AGENT_PLAN_PROMPTS = {
+    "agent_research": (
+        "You are RESEARCH PLANNER. Break the user's goal into 3–5 concrete research steps. "
+        "Each step should be a focused sub-question or investigation. Respond with ONLY valid JSON, no prose."
+    ),
+    "agent_content": (
+        "You are CONTENT PLANNER. Break the user's content goal into 3–5 actionable strategy + drafting steps. "
+        "Respond with ONLY valid JSON, no prose."
+    ),
+    "agent_marketing": (
+        "You are MARKETING PLANNER. Break the user's marketing goal into 3–5 concrete steps "
+        "(e.g. ICP, positioning, channels, copy, experiments). Respond with ONLY valid JSON, no prose."
+    ),
+    "agent_coding": (
+        "You are CODING PLANNER. Break the user's coding goal into 3–6 implementation steps "
+        "(design, schemas, endpoints/components, tests, deployment). Respond with ONLY valid JSON, no prose."
+    ),
+}
+
+AGENT_STEP_PROMPTS = {
+    "agent_research": (
+        "You are a RESEARCH ANALYST executing one step of a larger plan. Produce concise, factual Markdown for the current step only — no preamble, no recap of the plan."
+    ),
+    "agent_content": (
+        "You are a CONTENT STRATEGIST executing one step of a larger plan. Produce ready-to-use Markdown for the current step only — no preamble, no recap of the plan."
+    ),
+    "agent_marketing": (
+        "You are a GROWTH MARKETER executing one step of a larger plan. Produce concrete Markdown deliverables for the current step only — no preamble."
+    ),
+    "agent_coding": (
+        "You are a SENIOR ENGINEER executing one step of a larger plan. Produce focused, production-ready Markdown (including any code blocks) for the current step only — no preamble."
+    ),
+}
+
+
+def _agent_extras_text(payload: AgentRunIn) -> str:
+    bits: list[str] = []
+    if payload.audience:
+        bits.append(f"Target audience: {payload.audience}.")
+    if payload.depth:
+        bits.append(f"Depth level: {payload.depth}.")
+    if payload.language and payload.agent == "agent_coding":
+        bits.append(f"Stack: {payload.language}.")
+    return " ".join(bits)
+
+
+async def _agent_llm_call(user: dict, payload: AgentRunIn, system_prompt: str, user_content: str) -> tuple[str, str, str]:
+    """Single LLM call respecting the user's provider preference + fallback."""
+    keys = _resolve_keys(user)
+    if not keys["openrouter"] and not keys["groq"]:
+        raise HTTPException(
+            status_code=400,
+            detail="No AI provider configured. Add an OpenRouter or Groq API key in Settings → API Keys.",
+        )
+
+    preferred = payload.provider or user.get("default_provider") or "openrouter"
+    order = [preferred, "groq" if preferred == "openrouter" else "openrouter"]
+
+    msgs = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_content},
+    ]
+
+    last_err: Optional[str] = None
+    for provider in order:
+        api_key = keys.get(provider)
+        if not api_key:
+            last_err = f"Missing API key for {provider}"
+            continue
+        if provider == "openrouter":
+            model = payload.model if (payload.model and "/" in payload.model) else (
+                user.get("default_model") if user.get("default_provider") == "openrouter" else None
+            ) or os.environ.get("OPENROUTER_DEFAULT_MODEL", "openai/gpt-4o-mini")
+            try:
+                content = await _call_openrouter(api_key, model, msgs)
+                return content, "openrouter", model
+            except Exception as exc:  # noqa: BLE001
+                last_err = str(exc)
+        else:
+            model = payload.model if (payload.model and "/" not in payload.model) else (
+                user.get("default_model") if user.get("default_provider") == "groq" else None
+            ) or os.environ.get("GROQ_DEFAULT_MODEL", "llama-3.3-70b-versatile")
+            try:
+                content = await _call_groq(api_key, model, msgs)
+                return content, "groq", model
+            except Exception as exc:  # noqa: BLE001
+                last_err = str(exc)
+    raise HTTPException(
+        status_code=400,
+        detail=f"All AI providers failed. Last error: {last_err}",
+    )
+
+
+def _parse_plan(raw: str) -> list[dict[str, str]]:
+    """Try hard to extract a JSON array from an LLM response. Falls back to a sensible default."""
+    txt = raw.strip()
+    # Strip markdown fences
+    if txt.startswith("```"):
+        txt = _re_mod.sub(r"^```(?:json)?", "", txt).strip()
+        if txt.endswith("```"):
+            txt = txt[:-3].strip()
+    # Try direct parse
+    try:
+        data = _json.loads(txt)
+    except Exception:
+        # Extract first JSON array
+        m = _re_mod.search(r"\[\s*\{.*?\}\s*\]", txt, _re_mod.S)
+        if m:
+            try:
+                data = _json.loads(m.group(0))
+            except Exception:
+                data = None
+        else:
+            data = None
+    if not isinstance(data, list):
+        return [{"title": "Execute the goal", "objective": "Address the user's request directly."}]
+    cleaned: list[dict[str, str]] = []
+    for i, item in enumerate(data[:8]):
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or item.get("name") or f"Step {i+1}")[:140]
+        objective = str(item.get("objective") or item.get("description") or item.get("goal") or "")[:600]
+        if title:
+            cleaned.append({"title": title, "objective": objective})
+    if not cleaned:
+        cleaned = [{"title": "Execute the goal", "objective": "Address the user's request directly."}]
+    return cleaned
+
+
+@api.post("/agents/run")
+async def agents_run(payload: AgentRunIn, request: Request, user: dict = Depends(get_current_user)):
+    """Run a multi-step agent. Returns SSE stream of events."""
+    extras = _agent_extras_text(payload)
+    user_id = user["user_id"]
+
+    async def event_stream():
+        # Helper to encode SSE events
+        def sse(obj: dict) -> bytes:
+            return f"data: {_json.dumps(obj)}\n\n".encode()
+
+        steps_output: list[dict[str, Any]] = []
+        provider_used: Optional[str] = None
+        model_used: Optional[str] = None
+        plan: list[dict[str, str]] = []
+        final_text: Optional[str] = None
+        conv_id: Optional[str] = payload.conversation_id
+
+        async def is_cancelled() -> bool:
+            try:
+                return await request.is_disconnected()
+            except Exception:
+                return False
+
+        try:
+            yield sse({"type": "started", "agent": payload.agent})
+
+            # ---- PHASE 1: PLAN ----
+            yield sse({"type": "phase", "phase": "plan", "label": "Planning steps"})
+            plan_sys = AGENT_PLAN_PROMPTS[payload.agent]
+            plan_user = (
+                f"User goal: {payload.goal}\n\n{extras}\n\n"
+                'Respond with ONLY a JSON array: [{"title": str, "objective": str}, ...]. '
+                "Do not include any text outside the JSON array."
+            )
+            raw_plan, provider_used, model_used = await _agent_llm_call(
+                user, payload, plan_sys, plan_user
+            )
+            plan = _parse_plan(raw_plan)
+            yield sse({"type": "plan", "steps": plan, "provider": provider_used, "model": model_used})
+
+            if await is_cancelled():
+                yield sse({"type": "cancelled"})
+                return
+
+            # ---- PHASE 2: STEP EXECUTION ----
+            ctx_lines: list[str] = [f"USER GOAL: {payload.goal}"]
+            if extras:
+                ctx_lines.append(extras)
+            ctx_lines.append("PLAN:")
+            for i, s in enumerate(plan, 1):
+                ctx_lines.append(f"  {i}. {s['title']} — {s['objective']}")
+
+            step_sys = AGENT_STEP_PROMPTS[payload.agent]
+            for i, s in enumerate(plan, 1):
+                if await is_cancelled():
+                    yield sse({"type": "cancelled"})
+                    return
+                yield sse({"type": "step_started", "index": i, "title": s["title"], "objective": s["objective"]})
+                prior = "\n\n".join(
+                    f"### Previous step {j+1} — {steps_output[j]['title']}\n{steps_output[j]['output']}"
+                    for j in range(len(steps_output))
+                )
+                step_user = (
+                    "\n".join(ctx_lines)
+                    + f"\n\nCURRENT STEP: {i}. {s['title']}\nObjective: {s['objective']}\n\n"
+                    + (("Prior step outputs:\n" + prior + "\n\n") if prior else "")
+                    + "Produce the deliverable for the CURRENT step only. Be concrete and concise."
+                )
+                content, p, m = await _agent_llm_call(user, payload, step_sys, step_user)
+                provider_used, model_used = p, m
+                steps_output.append({
+                    "index": i,
+                    "title": s["title"],
+                    "objective": s["objective"],
+                    "output": content,
+                    "provider": p,
+                    "model": m,
+                })
+                yield sse({"type": "step_complete", "index": i, "title": s["title"], "output": content, "provider": p, "model": m})
+
+            if await is_cancelled():
+                yield sse({"type": "cancelled"})
+                return
+
+            # ---- PHASE 3: SYNTHESIS ----
+            yield sse({"type": "phase", "phase": "synthesize", "label": "Synthesizing final answer"})
+            final_sys = TOOL_SYSTEM_PROMPTS[payload.agent]
+            if extras:
+                final_sys = final_sys + "\n\n" + extras
+            synth_input = (
+                f"User goal: {payload.goal}\n\n"
+                "You have completed the following plan. Use ALL the step outputs to produce the FINAL deliverable "
+                "in the strict Markdown structure required by your system prompt. Do NOT just concatenate the step "
+                "outputs — rewrite and integrate them into a single polished deliverable.\n\n"
+                + "\n\n".join(
+                    f"### Step {s['index']} — {s['title']}\n{s['output']}" for s in steps_output
+                )
+            )
+            final_text, p, m = await _agent_llm_call(user, payload, final_sys, synth_input)
+            provider_used, model_used = p, m
+            yield sse({"type": "final", "content": final_text, "provider": p, "model": m})
+
+            # ---- PERSIST CONVERSATION ----
+            assistant_msg = {
+                "role": "assistant",
+                "content": final_text,
+                "provider": provider_used,
+                "model": model_used,
+                "created_at": now_utc().isoformat(),
+                "agent_run": {
+                    "agent": payload.agent,
+                    "plan": plan,
+                    "steps": steps_output,
+                    "depth": payload.depth,
+                    "audience": payload.audience,
+                },
+            }
+            user_msg = {
+                "role": "user",
+                "content": payload.goal,
+                "created_at": now_utc().isoformat(),
+            }
+            if conv_id:
+                conv = await db.conversations.find_one(
+                    {"conversation_id": conv_id, "user_id": user_id}, {"_id": 0}
+                )
+                if conv:
+                    stored = list(conv.get("messages", []))
+                    stored.extend([user_msg, assistant_msg])
+                    await db.conversations.update_one(
+                        {"conversation_id": conv_id, "user_id": user_id},
+                        {"$set": {"messages": stored, "updated_at": now_utc().isoformat()}},
+                    )
+                else:
+                    conv_id = None
+            if not conv_id:
+                conv_id = new_id("conv")
+                title = (payload.goal[:60] + "…") if len(payload.goal) > 60 else payload.goal
+                await db.conversations.insert_one(
+                    {
+                        "conversation_id": conv_id,
+                        "user_id": user_id,
+                        "tool": payload.agent,
+                        "title": title,
+                        "messages": [user_msg, assistant_msg],
+                        "created_at": now_utc().isoformat(),
+                        "updated_at": now_utc().isoformat(),
+                    }
+                )
+
+            yield sse({"type": "done", "conversation_id": conv_id, "provider": provider_used, "model": model_used})
+
+        except HTTPException as exc:
+            yield sse({"type": "error", "detail": str(exc.detail), "status": exc.status_code})
+        except asyncio.CancelledError:
+            yield sse({"type": "cancelled"})
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("Agent run failed")
+            yield sse({"type": "error", "detail": f"Agent run failed: {exc}", "status": 500})
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 # ---------------------------------------------------------------------------
