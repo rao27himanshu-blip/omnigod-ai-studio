@@ -33,11 +33,15 @@ export default function ApiKeys() {
       };
       if (groqKey) payload.groq_api_key = groqKey;
       if (openrouterKey) payload.openrouter_api_key = openrouterKey;
-      await api.patch("/users/me/api-keys", payload);
+      const { data } = await api.patch("/users/me/api-keys", payload);
       setGroqKey("");
       setOpenrouterKey("");
       await refresh();
-      toast.success("API keys updated");
+      if (data?.warnings?.length) {
+        data.warnings.forEach((w) => toast.warning(w));
+      } else {
+        toast.success("API keys updated");
+      }
     } catch (err) {
       toast.error(err?.response?.data?.detail || "Failed to save");
     } finally {

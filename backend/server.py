@@ -324,13 +324,37 @@ async def update_profile(payload: ProfileUpdate, user: dict = Depends(get_curren
     return serialize_user(fresh)
 
 
-@api.patch("/users/me/api-keys", response_model=UserPublic)
+@api.patch("/users/me/api-keys")
 async def update_api_keys(payload: ApiKeysIn, user: dict = Depends(get_current_user)):
     updates: dict[str, Any] = {}
-    if payload.groq_api_key is not None:
-        updates["groq_api_key"] = payload.groq_api_key.strip() or None
+    warnings: list[str] = []
+
+    or_key = payload.openrouter_api_key.strip() if payload.openrouter_api_key is not None else None
+    gq_key = payload.groq_api_key.strip() if payload.groq_api_key is not None else None
+
+    # Detect swapped keys (very common user mistake) by their well-known prefixes.
+    # OpenRouter keys start with `sk-or-`, Groq keys start with `gsk_`.
+    or_looks_like_groq = bool(or_key) and or_key.startswith("gsk_")
+    gq_looks_like_openrouter = bool(gq_key) and gq_key.startswith("sk-or")
+    if or_looks_like_groq and gq_looks_like_openrouter:
+        # Both are swapped — fix automatically.
+        or_key, gq_key = gq_key, or_key
+        warnings.append("Your OpenRouter and Groq keys looked swapped — we corrected them.")
+    elif or_looks_like_groq:
+        raise HTTPException(
+            status_code=400,
+            detail="That looks like a Groq key (starts with 'gsk_'). Paste it into the Groq field instead.",
+        )
+    elif gq_looks_like_openrouter:
+        raise HTTPException(
+            status_code=400,
+            detail="That looks like an OpenRouter key (starts with 'sk-or-'). Paste it into the OpenRouter field instead.",
+        )
+
     if payload.openrouter_api_key is not None:
-        updates["openrouter_api_key"] = payload.openrouter_api_key.strip() or None
+        updates["openrouter_api_key"] = or_key or None
+    if payload.groq_api_key is not None:
+        updates["groq_api_key"] = gq_key or None
     if payload.default_provider is not None:
         updates["default_provider"] = payload.default_provider
     if payload.default_model is not None:
@@ -338,7 +362,10 @@ async def update_api_keys(payload: ApiKeysIn, user: dict = Depends(get_current_u
     if updates:
         await db.users.update_one({"user_id": user["user_id"]}, {"$set": updates})
     fresh = await db.users.find_one({"user_id": user["user_id"]}, {"_id": 0})
-    return serialize_user(fresh)
+    result = serialize_user(fresh).model_dump()
+    if warnings:
+        result["warnings"] = warnings
+    return result
 
 
 # ---------------------------------------------------------------------------

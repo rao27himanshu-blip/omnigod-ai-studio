@@ -16,6 +16,12 @@ API = f"{BASE_URL}/api"
 SMOKE_EMAIL = "smoke@example.com"
 SMOKE_PASSWORD = "secret123"
 
+# Real Google-OAuth user with REAL working OpenRouter + Groq keys (do NOT overwrite)
+REAL_USER_TOKEN = os.environ.get(
+    "REAL_USER_BEARER", "leIsi_PvXLN65KQmgIWIqPKfaBm4D2F1tMINpE1PblM"
+)
+REAL_USER_EMAIL = "rao27himanshu@gmail.com"
+
 
 # -------------------- Fixtures --------------------
 @pytest.fixture(scope="module")
@@ -339,6 +345,195 @@ class TestKeySecrecy:
         assert secret not in h.text, "/ai/health leaked the key value!"
         # Cleanup
         s.patch(f"{API}/users/me/api-keys", json={"openrouter_api_key": ""}, timeout=20)
+
+
+# -------------------- Swap detection (PRIMARY FIX) --------------------
+class TestApiKeySwapDetection:
+    """Iteration 3: PATCH /api/users/me/api-keys auto-swaps when both fields hold
+    each other's keys, and returns 400 with a hint on single-side mismatch."""
+
+    def _fresh(self):
+        s = requests.Session()
+        email = f"test_{uuid.uuid4().hex[:8]}@example.com"
+        r = s.post(
+            f"{API}/auth/register",
+            json={"email": email, "password": "abc123", "name": "Swap"},
+            timeout=20,
+        )
+        assert r.status_code == 200
+        return s
+
+    def test_auto_swap_when_both_sides_swapped(self):
+        s = self._fresh()
+        r = s.patch(
+            f"{API}/users/me/api-keys",
+            json={
+                "openrouter_api_key": "gsk_DUMMY_FAKE",   # Groq-prefixed in OR field
+                "groq_api_key": "sk-or-v1-DUMMY_FAKE",   # OR-prefixed in Groq field
+            },
+            timeout=20,
+        )
+        assert r.status_code == 200, r.text
+        data = r.json()
+        assert "warnings" in data, "warnings field missing from response"
+        assert isinstance(data["warnings"], list) and len(data["warnings"]) >= 1
+        joined = " ".join(data["warnings"]).lower()
+        assert "swap" in joined, f"unexpected warning text: {data['warnings']}"
+        assert data["has_openrouter_key"] is True
+        assert data["has_groq_key"] is True
+        # /auth/me confirms both flags
+        me = s.get(f"{API}/auth/me", timeout=20).json()
+        assert me["has_openrouter_key"] is True
+        assert me["has_groq_key"] is True
+        # Secrecy
+        assert "gsk_DUMMY_FAKE" not in r.text and "sk-or-v1-DUMMY_FAKE" not in r.text
+        assert "gsk_DUMMY_FAKE" not in me.get("name", "")
+
+    def test_single_side_groq_in_openrouter_returns_400(self):
+        s = self._fresh()
+        r = s.patch(
+            f"{API}/users/me/api-keys",
+            json={"openrouter_api_key": "gsk_FAKE"},
+            timeout=20,
+        )
+        assert r.status_code == 400, r.text
+        detail = r.json().get("detail", "")
+        assert "Groq key" in detail or "gsk_" in detail, detail
+
+    def test_single_side_openrouter_in_groq_returns_400(self):
+        s = self._fresh()
+        r = s.patch(
+            f"{API}/users/me/api-keys",
+            json={"groq_api_key": "sk-or-FAKE"},
+            timeout=20,
+        )
+        assert r.status_code == 400, r.text
+        detail = r.json().get("detail", "")
+        assert "OpenRouter key" in detail or "sk-or-" in detail, detail
+
+    def test_correctly_prefixed_keys_save_without_warnings(self):
+        s = self._fresh()
+        r = s.patch(
+            f"{API}/users/me/api-keys",
+            json={"openrouter_api_key": "sk-or-FAKE", "groq_api_key": "gsk_FAKE"},
+            timeout=20,
+        )
+        assert r.status_code == 200, r.text
+        data = r.json()
+        assert data["has_openrouter_key"] is True
+        assert data["has_groq_key"] is True
+        # No warnings should be present when prefixes are correct
+        assert "warnings" not in data or not data["warnings"], f"unexpected warnings: {data.get('warnings')}"
+
+
+# -------------------- Real-keys AI call tests (Google OAuth user) --------------------
+@pytest.fixture(scope="module")
+def real_user_headers():
+    """Use the long-lived session token for the Google OAuth user
+    (rao27himanshu@gmail.com) — has REAL OpenRouter + Groq keys saved."""
+    headers = {"Authorization": f"Bearer {REAL_USER_TOKEN}"}
+    # Sanity check token is alive
+    r = requests.get(f"{API}/auth/me", headers=headers, timeout=20)
+    if r.status_code != 200 or r.json().get("email") != REAL_USER_EMAIL:
+        pytest.skip(f"Real-user bearer token invalid/expired: {r.status_code} {r.text[:200]}")
+    me = r.json()
+    if not (me.get("has_openrouter_key") and me.get("has_groq_key")):
+        pytest.skip("Real user no longer has both keys saved")
+    return headers
+
+
+class TestRealAIRun:
+    """End-to-end smoke tests of /api/ai/run for all 3 tools with REAL keys.
+    These make actual network calls to OpenRouter/Groq — allow up to 60s each."""
+
+    def test_chat_returns_non_empty_content(self, real_user_headers):
+        r = requests.post(
+            f"{API}/ai/run",
+            headers=real_user_headers,
+            json={
+                "tool": "chat",
+                "messages": [{"role": "user", "content": "Reply with exactly: Hello"}],
+            },
+            timeout=90,
+        )
+        assert r.status_code == 200, f"{r.status_code}: {r.text[:400]}"
+        body = r.json()
+        assert "content" in body and isinstance(body["content"], str)
+        assert len(body["content"].strip()) > 0, "empty content from chat"
+        assert "provider" in body and body["provider"] in ("openrouter", "groq")
+        assert "model" in body and body["model"]
+
+    def test_prompt_improver_returns_improved_markdown(self, real_user_headers):
+        r = requests.post(
+            f"{API}/ai/run",
+            headers=real_user_headers,
+            json={
+                "tool": "prompt_improver",
+                "messages": [{"role": "user", "content": "write a tweet about cats"}],
+            },
+            timeout=90,
+        )
+        assert r.status_code == 200, f"{r.status_code}: {r.text[:400]}"
+        content = r.json().get("content", "")
+        assert len(content) > 20
+        assert "## Improved Prompt" in content, f"Missing '## Improved Prompt' section. content[:400]={content[:400]}"
+
+    def test_code_generator_returns_python_fenced_block(self, real_user_headers):
+        r = requests.post(
+            f"{API}/ai/run",
+            headers=real_user_headers,
+            json={
+                "tool": "code_generator",
+                "language": "Python",
+                "messages": [{"role": "user", "content": "Write a function that adds two numbers"}],
+            },
+            timeout=90,
+        )
+        assert r.status_code == 200, f"{r.status_code}: {r.text[:400]}"
+        content = r.json().get("content", "")
+        assert "```python" in content.lower() or "```py" in content.lower(), (
+            f"Missing fenced python block. content[:400]={content[:400]}"
+        )
+
+    def test_groq_provider_explicit(self, real_user_headers):
+        r = requests.post(
+            f"{API}/ai/run",
+            headers=real_user_headers,
+            json={
+                "tool": "chat",
+                "provider": "groq",
+                "messages": [{"role": "user", "content": "Reply with exactly: ok"}],
+            },
+            timeout=90,
+        )
+        assert r.status_code == 200, f"{r.status_code}: {r.text[:400]}"
+        body = r.json()
+        assert body.get("provider") == "groq"
+        model = body.get("model", "")
+        assert model.startswith("llama-3") or "llama" in model.lower(), f"unexpected model: {model}"
+        assert len(body.get("content", "").strip()) > 0
+
+
+class TestRealUserKeySecrecy:
+    def test_real_keys_never_leak_in_me_or_health(self, real_user_headers):
+        me = requests.get(f"{API}/auth/me", headers=real_user_headers, timeout=20)
+        assert me.status_code == 200
+        body = me.text
+        # Must NOT contain the literal characters of a real key
+        assert "sk-or-v" not in body, "OpenRouter key leaked in /auth/me"
+        assert "gsk_G" not in body, "Groq key leaked in /auth/me"
+        # health
+        h = requests.get(f"{API}/ai/health", headers=real_user_headers, timeout=20)
+        assert h.status_code == 200
+        hbody = h.text
+        assert "sk-or-v" not in hbody, "OpenRouter key leaked in /ai/health"
+        assert "gsk_G" not in hbody, "Groq key leaked in /ai/health"
+        # ready=true now
+        hjson = h.json()
+        assert hjson.get("ready") is True
+        # source must be 'user' (or env) but not a literal key
+        assert hjson["openrouter"]["source"] in ("user", "env")
+        assert hjson["groq"]["source"] in ("user", "env")
 
 
 # -------------------- Models endpoint --------------------
