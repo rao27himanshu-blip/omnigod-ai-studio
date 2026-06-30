@@ -1,4 +1,4 @@
-import { ChatCircleDots, Sparkle, Code, Article, YoutubeLogo, Image } from "@phosphor-icons/react";
+import { ChatCircleDots, Sparkle, Code, Article, YoutubeLogo, Image, MagnifyingGlass, Megaphone, FileText, Terminal } from "@phosphor-icons/react";
 
 // Centralized config for every AI tool. Adding a new tool = adding an entry here.
 // Keys MUST match the backend TOOL_KEYS Literal in server.py.
@@ -10,6 +10,7 @@ export const TOOLS = {
     icon: ChatCircleDots,
     path: "/app/chat",
     label: "AI Chat",
+    group: "core",
   },
   prompt_improver: {
     title: "Prompt Improver",
@@ -18,6 +19,7 @@ export const TOOLS = {
     icon: Sparkle,
     path: "/app/prompt-improver",
     label: "Prompt Improver",
+    group: "core",
   },
   code_generator: {
     title: "Code Generator",
@@ -26,6 +28,7 @@ export const TOOLS = {
     icon: Code,
     path: "/app/code-generator",
     label: "Code Generator",
+    group: "core",
     config: {
       language: {
         type: "chips",
@@ -42,19 +45,10 @@ export const TOOLS = {
     icon: Article,
     path: "/app/blog-writer",
     label: "Blog Writer",
+    group: "content",
     config: {
-      tone: {
-        type: "chips",
-        label: "Tone",
-        options: ["Professional", "Conversational", "Witty", "Persuasive", "Authoritative", "Storytelling"],
-        default: "Professional",
-      },
-      word_count: {
-        type: "chips",
-        label: "Word count",
-        options: [500, 800, 1200, 1800, 2500],
-        default: 1200,
-      },
+      tone: { type: "chips", label: "Tone", options: ["Professional", "Conversational", "Witty", "Persuasive", "Authoritative", "Storytelling"], default: "Professional" },
+      word_count: { type: "chips", label: "Word count", options: [500, 800, 1200, 1800, 2500], default: 1200 },
     },
   },
   youtube_script: {
@@ -64,19 +58,10 @@ export const TOOLS = {
     icon: YoutubeLogo,
     path: "/app/youtube-script",
     label: "YouTube Script",
+    group: "content",
     config: {
-      format: {
-        type: "chips",
-        label: "Format",
-        options: ["Long-form", "Shorts"],
-        default: "Long-form",
-      },
-      style: {
-        type: "chips",
-        label: "Style",
-        options: ["Educational", "Entertaining", "Tutorial", "Storytelling", "Listicle", "Vlog"],
-        default: "Educational",
-      },
+      format: { type: "chips", label: "Format", options: ["Long-form", "Shorts"], default: "Long-form" },
+      style: { type: "chips", label: "Style", options: ["Educational", "Entertaining", "Tutorial", "Storytelling", "Listicle", "Vlog"], default: "Educational" },
     },
   },
   image_prompt: {
@@ -86,24 +71,63 @@ export const TOOLS = {
     icon: Image,
     path: "/app/image-prompt",
     label: "Image Prompt",
+    group: "content",
     config: {
-      target_model: {
-        type: "chips",
-        label: "Model",
-        options: ["Midjourney", "Flux", "Imagen", "Veo", "ChatGPT Images"],
-        default: "Midjourney",
-      },
-      style: {
-        type: "chips",
-        label: "Style",
-        options: ["Photorealistic", "Cinematic", "Anime", "3D Render", "Sketch", "Watercolor", "Cyberpunk", "Editorial"],
-        default: "Cinematic",
-      },
-      negative_prompt: {
-        type: "text",
-        label: "Negative prompt (optional)",
-        placeholder: "blurry, low quality, text, watermark…",
-      },
+      target_model: { type: "chips", label: "Model", options: ["Midjourney", "Flux", "Imagen", "Veo", "ChatGPT Images"], default: "Midjourney" },
+      style: { type: "chips", label: "Style", options: ["Photorealistic", "Cinematic", "Anime", "3D Render", "Sketch", "Watercolor", "Cyberpunk", "Editorial"], default: "Cinematic" },
+      negative_prompt: { type: "text", label: "Negative", placeholder: "blurry, low quality, text, watermark…" },
+    },
+  },
+  agent_research: {
+    title: "Research Agent",
+    subtitle: "Deep multi-step research with plan, findings, summary and next steps.",
+    placeholder: "What should I research? (topic, question or hypothesis)",
+    icon: MagnifyingGlass,
+    path: "/app/agents/research",
+    label: "Research Agent",
+    group: "agent",
+    config: {
+      depth: { type: "chips", label: "Depth", options: ["Quick", "Standard", "Deep"], default: "Standard" },
+      audience: { type: "text", label: "Audience", placeholder: "e.g. early-stage founders" },
+    },
+  },
+  agent_content: {
+    title: "Content Agent",
+    subtitle: "End-to-end content strategy + ready-to-publish drafts.",
+    placeholder: "Describe the content goal (product, audience, channels)",
+    icon: FileText,
+    path: "/app/agents/content",
+    label: "Content Agent",
+    group: "agent",
+    config: {
+      depth: { type: "chips", label: "Depth", options: ["Quick", "Standard", "Deep"], default: "Standard" },
+      audience: { type: "text", label: "Audience", placeholder: "e.g. SaaS marketers" },
+    },
+  },
+  agent_marketing: {
+    title: "Marketing Agent",
+    subtitle: "Positioning, ICP, funnel plan, ad copy, A/B experiments.",
+    placeholder: "Product + market you want to dominate",
+    icon: Megaphone,
+    path: "/app/agents/marketing",
+    label: "Marketing Agent",
+    group: "agent",
+    config: {
+      depth: { type: "chips", label: "Depth", options: ["Quick", "Standard", "Deep"], default: "Standard" },
+      audience: { type: "text", label: "Audience", placeholder: "e.g. mid-market B2B" },
+    },
+  },
+  agent_coding: {
+    title: "Coding Agent",
+    subtitle: "Full implementation plan + multi-file production code + tests.",
+    placeholder: "Describe the project, feature or refactor you need",
+    icon: Terminal,
+    path: "/app/agents/coding",
+    label: "Coding Agent",
+    group: "agent",
+    config: {
+      depth: { type: "chips", label: "Depth", options: ["Quick", "Standard", "Deep"], default: "Standard" },
+      language: { type: "text", label: "Stack", placeholder: "e.g. FastAPI + React" },
     },
   },
 };
@@ -115,7 +139,13 @@ export const TOOL_ORDER = [
   "blog_writer",
   "youtube_script",
   "image_prompt",
+  "agent_research",
+  "agent_content",
+  "agent_marketing",
+  "agent_coding",
 ];
+
+export const AGENT_KEYS = ["agent_research", "agent_content", "agent_marketing", "agent_coding"];
 
 export function toolKeyFromPath(pathname) {
   return Object.entries(TOOLS).find(([, v]) => v.path === pathname)?.[0];

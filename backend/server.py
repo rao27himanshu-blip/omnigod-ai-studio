@@ -154,6 +154,10 @@ TOOL_KEYS = Literal[
     "blog_writer",
     "youtube_script",
     "image_prompt",
+    "agent_research",
+    "agent_content",
+    "agent_marketing",
+    "agent_coding",
 ]
 
 
@@ -169,8 +173,10 @@ class AIRunIn(BaseModel):
     word_count: Optional[int] = Field(default=None, ge=100, le=10000)  # blog_writer
     format: Optional[str] = None         # youtube_script: "long" | "shorts"
     style: Optional[str] = None          # youtube_script, image_prompt
-    target_model: Optional[str] = None   # image_prompt: midjourney/flux/imagen/veo/chatgpt
+    target_model: Optional[str] = None   # image_prompt
     negative_prompt: Optional[str] = None  # image_prompt
+    audience: Optional[str] = None       # agents
+    depth: Optional[str] = None          # agents: quick | standard | deep
 
 
 class ConversationCreate(BaseModel):
@@ -179,7 +185,30 @@ class ConversationCreate(BaseModel):
 
 
 class ConversationUpdate(BaseModel):
-    title: str = Field(min_length=1, max_length=140)
+    title: Optional[str] = Field(default=None, min_length=1, max_length=140)
+    pinned: Optional[bool] = None
+
+
+class TestConnectionIn(BaseModel):
+    provider: Literal["openrouter", "groq"]
+    model: Optional[str] = None
+
+
+class WorkflowStep(BaseModel):
+    step_id: str
+    tool: TOOL_KEYS
+    prompt_template: str = Field(min_length=1, max_length=8000)
+    config: dict[str, Any] = Field(default_factory=dict)
+
+
+class WorkflowIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: Optional[str] = Field(default=None, max_length=600)
+    steps: List[WorkflowStep] = Field(min_length=1, max_length=20)
+
+
+class WorkflowRunIn(BaseModel):
+    input: str = Field(min_length=1, max_length=4000)
 
 
 def serialize_user(doc: dict) -> UserPublic:
@@ -532,6 +561,36 @@ TOOL_SYSTEM_PROMPTS = {
         "## Negative prompt\n```\n<comma-separated terms to avoid; omit the section if the target model doesn't support negatives>\n```\n"
         "## Tips\nA short bulleted list of parameter tweaks (aspect ratios, steps, cfg, etc.) specific to the chosen model."
     ),
+    "agent_research": (
+        "You are RESEARCH AGENT — a rigorous analyst. Given the user's goal, return Markdown with this exact structure:\n"
+        "## Plan\nA numbered list of 3–6 research steps you will perform.\n"
+        "## Findings\nFor each step from the plan, a `### Step N: <name>` subsection with: key facts, supporting reasoning, and any caveats / uncertainties. Cite sources by name where reasonable; never fabricate URLs or statistics.\n"
+        "## Summary\nA 4–8 sentence executive summary tailored to the requested depth.\n"
+        "## Recommended next steps\nA bulleted list of 3–5 concrete follow-ups."
+    ),
+    "agent_content": (
+        "You are CONTENT AGENT — a senior content strategist. Given the user's goal, return Markdown:\n"
+        "## Strategy\nTarget audience, core message, distribution channels.\n"
+        "## Content Plan\nA table with columns: Channel | Format | Hook | CTA.\n"
+        "## Drafts\nProduce one ready-to-publish draft for each channel/format from the plan (use ### sub-headings). Drafts must respect platform conventions (length, hashtags, formatting).\n"
+        "## Repurposing notes\nBulleted suggestions for repurposing the drafts across other formats."
+    ),
+    "agent_marketing": (
+        "You are MARKETING AGENT — a growth marketer. Given the user's goal, return Markdown:\n"
+        "## Positioning\nOne-paragraph positioning statement + 3 differentiators.\n"
+        "## ICP\nIdeal customer profile bullets (demographics, JTBD, channels).\n"
+        "## Funnel Plan\nTable: Stage | Channel | Asset | KPI.\n"
+        "## Ad copy\nProduce 3 ad headline variations + 3 primary text variations + 1 long-form landing-page hero copy.\n"
+        "## Experiments\n3 concrete A/B tests to run in the next 30 days, each with hypothesis + success metric."
+    ),
+    "agent_coding": (
+        "You are CODING AGENT — a senior software engineer. Given the user's goal, return Markdown:\n"
+        "## Plan\nNumbered steps describing the architecture & implementation plan.\n"
+        "## File tree\nA fenced text block showing the proposed file layout.\n"
+        "## Code\nFor each file, a `### path/to/file.ext` subsection followed by a fenced code block (correct language tag) with complete, production-ready code. No placeholders, no TODOs.\n"
+        "## How to run\nExact commands to install dependencies and run the project.\n"
+        "## Tests\nAt least one test or smoke check the user can run."
+    ),
 }
 
 
@@ -557,6 +616,11 @@ def _tool_extras(payload: AIRunIn) -> str:
             bits.append(f"Visual style preset: {payload.style}.")
         if payload.negative_prompt:
             bits.append(f"User-supplied negative terms to incorporate: {payload.negative_prompt}.")
+    if payload.tool.startswith("agent_"):
+        if payload.audience:
+            bits.append(f"Target audience: {payload.audience}.")
+        if payload.depth:
+            bits.append(f"Depth level: {payload.depth} (adjust thoroughness accordingly).")
     return ("\n\n" + " ".join(bits)) if bits else ""
 
 
@@ -647,11 +711,14 @@ async def list_conversations(
     total = await db.conversations.count_documents(query)
     rows = (
         await db.conversations.find(query, {"_id": 0, "messages": 0})
-        .sort("updated_at", -1)
+        .sort([("pinned", -1), ("updated_at", -1)])
         .skip(skip)
         .limit(limit)
         .to_list(limit)
     )
+    # Normalize pinned default
+    for r in rows:
+        r.setdefault("pinned", False)
     return {"items": rows, "total": total, "skip": skip, "limit": limit}
 
 
@@ -682,23 +749,32 @@ async def get_conversation(conversation_id: str, user: dict = Depends(get_curren
 
 
 @api.patch("/conversations/{conversation_id}")
-async def rename_conversation(
+async def update_conversation(
     conversation_id: str,
     payload: ConversationUpdate,
     user: dict = Depends(get_current_user),
 ):
-    new_title = payload.title.strip()
-    if not new_title:
-        raise HTTPException(status_code=422, detail="Title cannot be blank")
+    updates: dict[str, Any] = {}
+    if payload.title is not None:
+        new_title = payload.title.strip()
+        if not new_title:
+            raise HTTPException(status_code=422, detail="Title cannot be blank")
+        updates["title"] = new_title
+    if payload.pinned is not None:
+        updates["pinned"] = bool(payload.pinned)
+    if not updates:
+        raise HTTPException(status_code=422, detail="No changes")
+    updates["updated_at"] = now_utc().isoformat()
     res = await db.conversations.update_one(
         {"conversation_id": conversation_id, "user_id": user["user_id"]},
-        {"$set": {"title": new_title, "updated_at": now_utc().isoformat()}},
+        {"$set": updates},
     )
     if not res.matched_count:
         raise HTTPException(status_code=404, detail="Conversation not found")
     conv = await db.conversations.find_one(
         {"conversation_id": conversation_id, "user_id": user["user_id"]}, {"_id": 0}
     )
+    conv.setdefault("pinned", False)
     return conv
 
 
@@ -775,6 +851,189 @@ async def ai_run(payload: AIRunIn, user: dict = Depends(get_current_user)):
         "provider": provider_used,
         "model": model_used,
     }
+
+
+# ---------------------------------------------------------------------------
+# Test connection
+# ---------------------------------------------------------------------------
+@api.post("/ai/test-connection")
+async def test_connection(payload: TestConnectionIn, user: dict = Depends(get_current_user)):
+    keys = _resolve_keys(user)
+    api_key = keys.get(payload.provider)
+    if not api_key:
+        raise HTTPException(status_code=400, detail=f"No {payload.provider} API key configured.")
+    ping = [{"role": "user", "content": "ping"}]
+    try:
+        if payload.provider == "openrouter":
+            model = payload.model or os.environ.get("OPENROUTER_DEFAULT_MODEL", "openai/gpt-4o-mini")
+            content = await _call_openrouter(api_key, model, ping)
+        else:
+            model = payload.model or os.environ.get("GROQ_DEFAULT_MODEL", "llama-3.3-70b-versatile")
+            content = await _call_groq(api_key, model, ping)
+        return {"ok": True, "provider": payload.provider, "model": model, "sample": content[:120]}
+    except Exception as exc:  # noqa: BLE001
+        msg = str(exc)
+        # Normalise to a JSON 400 so the UI gets a clean toast
+        raise HTTPException(status_code=400, detail=f"{payload.provider} test failed: {msg[:300]}") from exc
+
+
+# ---------------------------------------------------------------------------
+# Workflows
+# ---------------------------------------------------------------------------
+@api.get("/workflows")
+async def list_workflows(user: dict = Depends(get_current_user)):
+    rows = (
+        await db.workflows.find({"user_id": user["user_id"]}, {"_id": 0})
+        .sort("updated_at", -1)
+        .to_list(200)
+    )
+    return rows
+
+
+@api.post("/workflows")
+async def create_workflow(payload: WorkflowIn, user: dict = Depends(get_current_user)):
+    wf = {
+        "workflow_id": new_id("wf"),
+        "user_id": user["user_id"],
+        "name": payload.name.strip(),
+        "description": (payload.description or "").strip() or None,
+        "steps": [s.model_dump() for s in payload.steps],
+        "created_at": now_utc().isoformat(),
+        "updated_at": now_utc().isoformat(),
+    }
+    await db.workflows.insert_one(wf)
+    wf.pop("_id", None)
+    return wf
+
+
+@api.get("/workflows/{workflow_id}")
+async def get_workflow(workflow_id: str, user: dict = Depends(get_current_user)):
+    wf = await db.workflows.find_one(
+        {"workflow_id": workflow_id, "user_id": user["user_id"]}, {"_id": 0}
+    )
+    if not wf:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    return wf
+
+
+@api.patch("/workflows/{workflow_id}")
+async def update_workflow(
+    workflow_id: str, payload: WorkflowIn, user: dict = Depends(get_current_user)
+):
+    res = await db.workflows.update_one(
+        {"workflow_id": workflow_id, "user_id": user["user_id"]},
+        {
+            "$set": {
+                "name": payload.name.strip(),
+                "description": (payload.description or "").strip() or None,
+                "steps": [s.model_dump() for s in payload.steps],
+                "updated_at": now_utc().isoformat(),
+            }
+        },
+    )
+    if not res.matched_count:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    wf = await db.workflows.find_one(
+        {"workflow_id": workflow_id, "user_id": user["user_id"]}, {"_id": 0}
+    )
+    return wf
+
+
+@api.delete("/workflows/{workflow_id}")
+async def delete_workflow(workflow_id: str, user: dict = Depends(get_current_user)):
+    res = await db.workflows.delete_one(
+        {"workflow_id": workflow_id, "user_id": user["user_id"]}
+    )
+    if not res.deleted_count:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    return {"ok": True}
+
+
+@api.post("/workflows/{workflow_id}/run")
+async def run_workflow(
+    workflow_id: str, payload: WorkflowRunIn, user: dict = Depends(get_current_user)
+):
+    wf = await db.workflows.find_one(
+        {"workflow_id": workflow_id, "user_id": user["user_id"]}, {"_id": 0}
+    )
+    if not wf:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+
+    keys = _resolve_keys(user)
+    if not keys["openrouter"] and not keys["groq"]:
+        raise HTTPException(
+            status_code=400,
+            detail="No AI provider configured. Add an OpenRouter or Groq key first.",
+        )
+
+    run_id = new_id("run")
+    started = now_utc().isoformat()
+    results: list[dict[str, Any]] = []
+    error: Optional[str] = None
+    previous_output = payload.input
+
+    for idx, step in enumerate(wf["steps"], start=1):
+        # Build prompt by substituting {{input}} and {{previous}}.
+        rendered = (
+            step["prompt_template"]
+            .replace("{{input}}", payload.input)
+            .replace("{{previous}}", previous_output)
+        )
+        run_payload = AIRunIn(
+            tool=step["tool"],
+            messages=[ChatMessage(role="user", content=rendered)],
+            **{k: v for k, v in (step.get("config") or {}).items() if k in {
+                "language", "tone", "word_count", "format", "style",
+                "target_model", "negative_prompt", "audience", "depth", "model", "provider",
+            }},
+        )
+        try:
+            content, provider_used, model_used = await run_ai(user, run_payload)
+            results.append(
+                {
+                    "step_id": step["step_id"],
+                    "index": idx,
+                    "tool": step["tool"],
+                    "rendered_prompt": rendered,
+                    "output": content,
+                    "provider": provider_used,
+                    "model": model_used,
+                }
+            )
+            previous_output = content
+        except HTTPException as exc:
+            error = f"Step {idx} ({step['tool']}) failed: {exc.detail}"
+            break
+        except Exception as exc:  # noqa: BLE001
+            error = f"Step {idx} ({step['tool']}) failed: {exc}"
+            break
+
+    run_doc = {
+        "run_id": run_id,
+        "workflow_id": workflow_id,
+        "user_id": user["user_id"],
+        "input": payload.input,
+        "results": results,
+        "error": error,
+        "started_at": started,
+        "completed_at": now_utc().isoformat(),
+        "status": "error" if error else "success",
+    }
+    await db.workflow_runs.insert_one(run_doc)
+    run_doc.pop("_id", None)
+    return run_doc
+
+
+@api.get("/workflows/{workflow_id}/runs")
+async def list_workflow_runs(workflow_id: str, user: dict = Depends(get_current_user)):
+    rows = (
+        await db.workflow_runs.find(
+            {"workflow_id": workflow_id, "user_id": user["user_id"]}, {"_id": 0}
+        )
+        .sort("started_at", -1)
+        .to_list(50)
+    )
+    return rows
 
 
 # ---------------------------------------------------------------------------
