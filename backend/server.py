@@ -638,8 +638,10 @@ async def list_conversations(
     if tool:
         query["tool"] = tool
     if q:
-        # Match in title OR any message content (case-insensitive)
-        rx = {"$regex": q.strip(), "$options": "i"}
+        # Escape user input to neutralise regex meta-chars (prevents ReDoS &
+        # unintended broad matches). Treat the query as a literal substring.
+        import re as _re
+        rx = {"$regex": _re.escape(q.strip()), "$options": "i"}
         query["$or"] = [{"title": rx}, {"messages.content": rx}]
 
     total = await db.conversations.count_documents(query)
@@ -685,9 +687,12 @@ async def rename_conversation(
     payload: ConversationUpdate,
     user: dict = Depends(get_current_user),
 ):
+    new_title = payload.title.strip()
+    if not new_title:
+        raise HTTPException(status_code=422, detail="Title cannot be blank")
     res = await db.conversations.update_one(
         {"conversation_id": conversation_id, "user_id": user["user_id"]},
-        {"$set": {"title": payload.title.strip(), "updated_at": now_utc().isoformat()}},
+        {"$set": {"title": new_title, "updated_at": now_utc().isoformat()}},
     )
     if not res.matched_count:
         raise HTTPException(status_code=404, detail="Conversation not found")

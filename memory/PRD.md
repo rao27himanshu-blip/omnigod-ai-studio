@@ -54,23 +54,31 @@ Stack: React + Tailwind + FastAPI + MongoDB. Dark mode by default. Modular archi
 - Frontend: all routes, auth, sidebar, tools, persistence flows verified by automated agent.
 - Known: `/api/ai/run` returns 502 when no API keys are configured — intentional and surfaced via toast + inline error.
 
+## v2 Batch A — Implemented (2026-06-29)
+- **Full Chat History**: `GET /api/conversations` now paginated `{items,total,skip,limit}` with `q` (title + messages.content, regex-escaped) and `tool` filters; new `PATCH /api/conversations/{id}` for rename; per-user scoping returns 404 across users (never leaks existence).
+- **Frontend Chat History**: dedicated `/app/history` page with search, tool-filter chips, lazy load, inline rename, delete. Tool workspaces gained inline rename, debounced search, infinite scroll, and last-opened persistence via URL `?c=<id>` + localStorage `omnigod:last:<tool>` — refreshing or revisiting a tool restores the previous conversation automatically.
+- **3 new content tools**, all reusing existing OpenRouter→Groq fallback:
+  - **Blog Writer** — SEO-structured post (H1, meta, hook, H2 sections, FAQ); tone + word-count chips.
+  - **YouTube Script** — Long-form (hook → scenes → mid-roll → outro + thumbnail) and Shorts (3 beats + 5 captions); 6 writing styles.
+  - **Image Prompt Generator** — Midjourney / Flux / Imagen / Veo / ChatGPT Images presets, 8 style chips, optional negative prompt.
+- **Tool registry** (`frontend/src/lib/tools.js`): adding a new tool is now a single object literal entry — sidebar, home cards, routes auto-render off the registry once a page wrapper is added.
+
+## v2 Batch A — Test results
+- Backend: **51/51 pytest cases pass** (34 from v1 + 17 new for pagination/search/rename/validation, plus 8 live AI calls covering all 6 tools).
+- Frontend: 9 sidebar nav-* testids, 3 new tool pages with full chip + workspace coverage, ChatHistory page, last-opened persistence — all green.
+- Added: regex-escape on search input to neutralise ReDoS / meta-char injection. Whitespace-only rename titles → 422.
+
 ## Prioritized backlog
-### P1 — User has flagged these for v2
-- YouTube Script Generator
-- Story Writer
-- Blog Writer (SEO-optimised)
-- Image Prompt Generator
-- Video Generator
-- AI Agents (goal-oriented autonomous loops)
-- Workflow Automation (compose tools)
+### Batch B — next iteration (after user approves Batch A)
+- AI Agents (Research / Marketing / Content / Coding) — needs tool-use loop UI
+- Workflow Automation — visual chain editor
 
 ### P2 — Nice to have
-- Streaming responses (SSE) for chat
-- Conversation rename / pin / share link
+- Streaming responses (SSE)
+- Conversation pin / share link
 - Bulk export of conversations
 - Aurora / Editorial theme variants
-- Team / workspace plans
-- Billing & paid tier (Stripe)
+- Team / workspace plans, Stripe billing
 
 ## Next action items
 1. Wait for user to add real `GROQ_API_KEY` and `OPENROUTER_API_KEY` to `backend/.env` (or paste personal keys in API Keys page).
