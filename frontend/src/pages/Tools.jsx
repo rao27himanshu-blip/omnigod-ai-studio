@@ -2,13 +2,12 @@ import {
   ChatCircleDots,
   Sparkle,
   Code,
-  YoutubeLogo,
-  PencilLine,
   Article,
+  YoutubeLogo,
   Image,
-  Video,
   Robot,
   FlowArrow,
+  PencilLine,
   Lock,
 } from "@phosphor-icons/react";
 import { Link } from "react-router-dom";
@@ -17,16 +16,15 @@ const ACTIVE = [
   { title: "AI Chat", desc: "Multi-model chat.", icon: ChatCircleDots, to: "/app/chat" },
   { title: "Prompt Improver", desc: "Surgical prompt rewriter.", icon: Sparkle, to: "/app/prompt-improver" },
   { title: "Code Generator", desc: "Code in any language.", icon: Code, to: "/app/code-generator" },
+  { title: "Blog Writer", desc: "SEO blog posts with FAQ.", icon: Article, to: "/app/blog-writer" },
+  { title: "YouTube Script", desc: "Long-form + Shorts scripts.", icon: YoutubeLogo, to: "/app/youtube-script" },
+  { title: "Image Prompt", desc: "MJ / Flux / Imagen / Veo.", icon: Image, to: "/app/image-prompt" },
 ];
 
 const COMING_SOON = [
-  { title: "YouTube Script Generator", desc: "Turn ideas into watch-time-winning scripts.", icon: YoutubeLogo },
+  { title: "AI Agents", desc: "Research, Marketing, Content & Coding agents.", icon: Robot },
+  { title: "Workflow Automation", desc: "Chain tools into reusable multi-step flows.", icon: FlowArrow },
   { title: "Story Writer", desc: "Long-form fiction with character consistency.", icon: PencilLine },
-  { title: "Blog Writer", desc: "SEO-optimized articles with internal links.", icon: Article },
-  { title: "Image Prompt Generator", desc: "Craft cinematic prompts for image models.", icon: Image },
-  { title: "Video Generator", desc: "Storyboard → script → render pipeline.", icon: Video },
-  { title: "AI Agents", desc: "Goal-oriented autonomous agents.", icon: Robot },
-  { title: "Workflow Automation", desc: "Compose tools into multi-step flows.", icon: FlowArrow },
 ];
 
 export default function Tools() {
@@ -42,7 +40,7 @@ export default function Tools() {
         </p>
 
         <h2 className="font-heading text-xl tracking-tight mb-4">Available now</h2>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-12">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 mb-12">
           {ACTIVE.map((t) => (
             <Link
               key={t.title}

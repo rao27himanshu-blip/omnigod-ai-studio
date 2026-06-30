@@ -4,6 +4,9 @@ import {
   ChatCircleDots,
   Sparkle,
   Code,
+  Article,
+  YoutubeLogo,
+  Image,
   Lightning,
   TrendUp,
   Clock,
@@ -11,29 +14,15 @@ import {
 } from "@phosphor-icons/react";
 import { api } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
+import { TOOLS } from "@/lib/tools";
 
 const TOOL_CARDS = [
-  {
-    to: "/app/chat",
-    title: "AI Chat",
-    desc: "Multi-model chat with Claude, GPT, Gemini, Llama.",
-    icon: ChatCircleDots,
-    testId: "card-chat",
-  },
-  {
-    to: "/app/prompt-improver",
-    title: "Prompt Improver",
-    desc: "Rewrite messy prompts into surgical, high-leverage ones.",
-    icon: Sparkle,
-    testId: "card-prompt",
-  },
-  {
-    to: "/app/code-generator",
-    title: "Code Generator",
-    desc: "Production-ready code in 11+ languages with copy & export.",
-    icon: Code,
-    testId: "card-code",
-  },
+  { to: "/app/chat", title: "AI Chat", desc: "Multi-model chat with Claude, GPT, Gemini, Llama.", icon: ChatCircleDots, testId: "card-chat" },
+  { to: "/app/prompt-improver", title: "Prompt Improver", desc: "Rewrite messy prompts into surgical ones.", icon: Sparkle, testId: "card-prompt" },
+  { to: "/app/code-generator", title: "Code Generator", desc: "Production-ready code in 11+ languages.", icon: Code, testId: "card-code" },
+  { to: "/app/blog-writer", title: "Blog Writer", desc: "SEO blog posts with hooks, headings, FAQ.", icon: Article, testId: "card-blog" },
+  { to: "/app/youtube-script", title: "YouTube Script", desc: "Long-form & Shorts scripts with hooks + CTAs.", icon: YoutubeLogo, testId: "card-youtube" },
+  { to: "/app/image-prompt", title: "Image Prompt", desc: "Tuned prompts for Midjourney, Flux, Imagen, Veo.", icon: Image, testId: "card-image" },
 ];
 
 export default function Home() {
@@ -110,7 +99,7 @@ export default function Home() {
               View all <ArrowRight size={12} />
             </Link>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {TOOL_CARDS.map((c) => (
               <Link
                 key={c.to}
@@ -183,7 +172,7 @@ function Stat({ icon: Icon, label, value, testId }) {
 }
 
 function toolToPath(t) {
-  return t === "chat" ? "chat" : t === "prompt_improver" ? "prompt-improver" : "code-generator";
+  return TOOLS[t]?.path?.replace("/app/", "") || "chat";
 }
 
 function formatDate(iso) {

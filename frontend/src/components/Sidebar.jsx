@@ -5,6 +5,10 @@ import {
   ChatCircleDots,
   Sparkle,
   Code,
+  Article,
+  YoutubeLogo,
+  Image,
+  ClockCounterClockwise,
   Stack,
   GearSix,
   User,
@@ -21,6 +25,10 @@ const NAV = [
   { to: "/app/chat", label: "AI Chat", icon: ChatCircleDots, testId: "nav-chat" },
   { to: "/app/prompt-improver", label: "Prompt Improver", icon: Sparkle, testId: "nav-prompt" },
   { to: "/app/code-generator", label: "Code Generator", icon: Code, testId: "nav-code" },
+  { to: "/app/blog-writer", label: "Blog Writer", icon: Article, testId: "nav-blog" },
+  { to: "/app/youtube-script", label: "YouTube Script", icon: YoutubeLogo, testId: "nav-youtube" },
+  { to: "/app/image-prompt", label: "Image Prompt", icon: Image, testId: "nav-image" },
+  { to: "/app/history", label: "Chat History", icon: ClockCounterClockwise, testId: "nav-history" },
   { to: "/app/tools", label: "AI Tools", icon: Stack, testId: "nav-tools" },
 ];
 

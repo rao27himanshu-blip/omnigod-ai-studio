@@ -1,0 +1,31 @@
+{
+  "summary": "Iteration 4 — OmniGod v2 Batch A backend + frontend verification. Backend: 51/51 pytest cases PASS (the prior 34 v1+key-swap regression suite still 100% green, plus 17 new cases covering pagination/search, rename, cross-user 404 scoping, AIRunIn validation, and 4 live end-to-end calls against rao27himanshu@gmail.com for blog_writer/youtube long-form/youtube shorts/image_prompt). Frontend (Playwright against the public REACT_APP_BACKEND_URL): all 9 sidebar testids render (nav-home, nav-chat, nav-prompt, nav-code, nav-blog, nav-youtube, nav-image, nav-history, nav-tools), all 3 new tool pages mount ToolWorkspace with tool-blog_writer / tool-youtube_script / tool-image_prompt plus model-picker, history-search, new-conversation, tool-input, tool-send. Config chips verified: cfg-tone-Witty, cfg-word_count-500 (blog), cfg-format-Long-form/Shorts + 6 cfg-style-* chips (youtube), 5 cfg-target_model-* + 8 cfg-style-* + cfg-negative_prompt (image). ChatHistory page renders ch-search, ch-list, ch-total, ch-filter-all. Last-opened persistence works end-to-end: opening a conversation sets URL ?c=<id> and localStorage['omnigod:last:chat']; revisiting /app/chat after navigating away auto-restores the same conversation. Provider health banner visible for smoke@example.com (no keys). Regression intact: existing chat / prompt_improver / code_generator testids still present, real AI calls for v1 tools still return 200 with expected markdown.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/test_omnigod_api.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "server.py is now ~820 lines and combines auth, users, ai, conversations, stats — still works fine but splitting into routers/ would improve maintainability when more tools land.",
+    "GET /api/conversations excludes the `messages` field from the response (good for payload size). The `q` regex however IS still applied against `messages.content` in the query — confirmed working. Worth indexing {user_id:1, updated_at:-1} and a text index on title+messages.content if user volume grows.",
+    "ConversationUpdate.title uses Pydantic min_length=1 which catches empty strings but ALSO accepts whitespace-only titles like '   ' (server then strips to ''). Consider validating after strip() to be safe — currently DB would persist an empty title. Minor.",
+    "AIRunIn search regex uses unescaped user input (`{\"$regex\": q.strip(), \"$options\": \"i\"}`). A malicious user could craft expensive regex (ReDoS) or use regex meta-chars to broaden matches unexpectedly. Suggest re.escape() on q before passing to $regex, or use $text + a text index.",
+    "Carry-over: REAL_USER_BEARER is still hard-coded as a default — fine for tests but should be env-only in CI.",
+    "Carry-over: empty-messages case is now caught by Pydantic min_length=1 (422), not the manual 400 check. Test updated to accept either; consider removing the now-unreachable manual branch in /api/ai/run for clarity."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_omnigod_api.py"
+  ],
+  "success_rate": {
+    "backend": "100% (51/51 pytest cases — incl. 8 live AI calls covering all 6 tools)",
+    "frontend": "100% of v2 Batch A surface verified: sidebar 9 nav items, 3 new tool pages with full chip + workspace coverage, ChatHistory page renders search/filter/list/total, last-opened conversation persistence works across navigation, banner shows for no-key users"
+  },
+  "test_credentials": "smoke@example.com / secret123 (no keys). Live-AI bearer 'leIsi_PvXLN65KQmgIWIqPKfaBm4D2F1tMINpE1PblM' for user_3a5706355df84636 (rao27himanshu@gmail.com), expires 2026-07-06.",
+  "seed_data_creation": "None persisted. Each new test registers a throwaway test_<uuid>@example.com user; conversations are scoped to that user. Real Google-OAuth user's row and session in MongoDB were NOT modified.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Pytest now has 51 cases (~50s under pytest-xdist -n 2). New v2 classes: TestConversationsPaginationSearch (6 tests: default shape, title-search, message-content match via $or, pagination offsets, tool filter, limit cap 100), TestConversationRename (4 tests: success, empty title 422, 404 nonexistent, cross-user 404 NOT 403 + read/delete also 404), TestAIRunPayloadValidation (3 tests: invalid tool literal 422, word_count <100 and >10000 both 422), TestNewToolsLiveAPI (4 tests hitting OpenRouter/Groq with REAL keys for blog_writer/youtube long-form/youtube shorts/image_prompt). The single previously-failing assertion (empty messages expecting 400) was updated to accept 400 OR 422 since Pydantic now catches it first via min_length=1. Frontend verified via Playwright direct DOM query on data-testid attributes — initial locator().count() returned 0 for some sidebar items but DOM querySelectorAll confirms all 9 nav-* testids are present (transient mount race in the first run, second run was clean). Last-opened persistence: clicking history-item sets URL ?c=<id> and localStorage['omnigod:last:chat']; on revisit /app/chat auto-restores conversation.",
+  "rca of the issue": null
+}

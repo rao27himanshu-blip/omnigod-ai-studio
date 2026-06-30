@@ -147,18 +147,39 @@ class ChatMessage(BaseModel):
     content: str
 
 
+TOOL_KEYS = Literal[
+    "chat",
+    "prompt_improver",
+    "code_generator",
+    "blog_writer",
+    "youtube_script",
+    "image_prompt",
+]
+
+
 class AIRunIn(BaseModel):
-    tool: Literal["chat", "prompt_improver", "code_generator"]
+    tool: TOOL_KEYS
     conversation_id: Optional[str] = None
-    messages: List[ChatMessage]
+    messages: List[ChatMessage] = Field(min_length=1, max_length=200)
     model: Optional[str] = None
     provider: Optional[Literal["openrouter", "groq"]] = None
-    language: Optional[str] = None  # for code generator
+    # Tool-specific config (all optional; tool decides what to use)
+    language: Optional[str] = None       # code_generator
+    tone: Optional[str] = None           # blog_writer
+    word_count: Optional[int] = Field(default=None, ge=100, le=10000)  # blog_writer
+    format: Optional[str] = None         # youtube_script: "long" | "shorts"
+    style: Optional[str] = None          # youtube_script, image_prompt
+    target_model: Optional[str] = None   # image_prompt: midjourney/flux/imagen/veo/chatgpt
+    negative_prompt: Optional[str] = None  # image_prompt
 
 
 class ConversationCreate(BaseModel):
-    tool: Literal["chat", "prompt_improver", "code_generator"]
+    tool: TOOL_KEYS
     title: Optional[str] = None
+
+
+class ConversationUpdate(BaseModel):
+    title: str = Field(min_length=1, max_length=140)
 
 
 def serialize_user(doc: dict) -> UserPublic:
@@ -473,7 +494,70 @@ TOOL_SYSTEM_PROMPTS = {
         "2. The final code in a fenced code block with the correct language tag.\n"
         "3. Any setup or usage notes if relevant."
     ),
+    "blog_writer": (
+        "You are an elite SEO blog writer. Produce a publication-ready blog post in Markdown that ranks well in search engines.\n"
+        "Structure every blog post EXACTLY like this:\n"
+        "1. # Title  (compelling, max ~60 chars, includes the primary keyword)\n"
+        "2. *Meta description* in italics on its own line, max ~155 chars.\n"
+        "3. An engaging hook paragraph (2–3 sentences).\n"
+        "4. ## H2 sections covering the topic, each with 2–4 paragraphs. Use ### H3 where useful.\n"
+        "5. A short bulleted or numbered list at least once.\n"
+        "6. ## Conclusion section.\n"
+        "7. ## FAQ section with 3–5 question/answer pairs.\n"
+        "Write naturally for humans first, then optimize for search. Avoid keyword stuffing. Never fabricate statistics."
+    ),
+    "youtube_script": (
+        "You are an expert YouTube script writer with deep knowledge of retention, hooks and pacing.\n"
+        "Produce a complete, ready-to-record script in Markdown.\n"
+        "For LONG-FORM videos use this structure:\n"
+        "  ## Title — clickable, curiosity-driven\n"
+        "  ## Hook (0:00–0:15) — a single sharp sentence that stops the scroll, followed by a 2–3 sentence promise.\n"
+        "  ## Intro (0:15–0:45)\n"
+        "  ## Scene 1, Scene 2, Scene 3, … (each scene = on-screen action + voiceover lines)\n"
+        "  ## Mid-roll re-hook\n"
+        "  ## Outro & CTA (subscribe, comment, next video link)\n"
+        "  ## Thumbnail concept (one sentence) + 3 alternative titles.\n"
+        "For SHORTS use this structure:\n"
+        "  ## Hook (0:00–0:03)\n"
+        "  ## Beat 1 / Beat 2 / Beat 3 (each ≤ 8 seconds, single line of VO + on-screen text)\n"
+        "  ## Pay-off / CTA\n"
+        "  ## 5 caption options (≤ 150 chars each).\n"
+        "Always write voiceover in the requested writing style. Keep sentences conversational."
+    ),
+    "image_prompt": (
+        "You are a master image-prompt engineer. Convert the user's idea into highly-optimized prompts for the requested image/video model.\n"
+        "Always return Markdown with EXACTLY these sections:\n"
+        "## Optimized prompt\n```\n<one-line prompt tuned to the target model's syntax: Midjourney → --ar/--style/--v flags; Flux → comma-separated dense tags; Imagen → natural language with cinematic adjectives; Veo → camera+motion+subject+style+duration; ChatGPT Images → clear natural-language scene description>\n```\n"
+        "## Variations\n3 numbered alternate prompts that explore different moods, lenses or composition.\n"
+        "## Negative prompt\n```\n<comma-separated terms to avoid; omit the section if the target model doesn't support negatives>\n```\n"
+        "## Tips\nA short bulleted list of parameter tweaks (aspect ratios, steps, cfg, etc.) specific to the chosen model."
+    ),
 }
+
+
+def _tool_extras(payload: AIRunIn) -> str:
+    """Build a per-tool addendum injected into the system prompt."""
+    bits: list[str] = []
+    if payload.tool == "code_generator" and payload.language:
+        bits.append(f"Preferred language: {payload.language}.")
+    if payload.tool == "blog_writer":
+        if payload.tone:
+            bits.append(f"Tone: {payload.tone}.")
+        if payload.word_count:
+            bits.append(f"Target length: ~{payload.word_count} words.")
+    if payload.tool == "youtube_script":
+        if payload.format:
+            bits.append(f"Format: {payload.format} (use the matching structure).")
+        if payload.style:
+            bits.append(f"Writing style: {payload.style}.")
+    if payload.tool == "image_prompt":
+        if payload.target_model:
+            bits.append(f"Target image/video model: {payload.target_model}.")
+        if payload.style:
+            bits.append(f"Visual style preset: {payload.style}.")
+        if payload.negative_prompt:
+            bits.append(f"User-supplied negative terms to incorporate: {payload.negative_prompt}.")
+    return ("\n\n" + " ".join(bits)) if bits else ""
 
 
 async def run_ai(user: dict, payload: AIRunIn) -> tuple[str, str, str]:
@@ -495,10 +579,7 @@ async def run_ai(user: dict, payload: AIRunIn) -> tuple[str, str, str]:
     preferred = payload.provider or user.get("default_provider") or "openrouter"
     order = [preferred, "groq" if preferred == "openrouter" else "openrouter"]
 
-    sys_prompt = TOOL_SYSTEM_PROMPTS[payload.tool]
-    if payload.tool == "code_generator" and payload.language:
-        sys_prompt += f"\n\nPreferred language: {payload.language}."
-
+    sys_prompt = TOOL_SYSTEM_PROMPTS[payload.tool] + _tool_extras(payload)
     msgs = [{"role": "system", "content": sys_prompt}]
     msgs.extend([m.model_dump() for m in payload.messages])
 
@@ -545,17 +626,31 @@ async def run_ai(user: dict, payload: AIRunIn) -> tuple[str, str, str]:
 # ---------------------------------------------------------------------------
 @api.get("/conversations")
 async def list_conversations(
-    tool: Optional[str] = None, user: dict = Depends(get_current_user)
+    tool: Optional[str] = None,
+    q: Optional[str] = None,
+    skip: int = 0,
+    limit: int = 30,
+    user: dict = Depends(get_current_user),
 ):
-    q: dict[str, Any] = {"user_id": user["user_id"]}
+    skip = max(0, min(skip, 5000))
+    limit = max(1, min(limit, 100))
+    query: dict[str, Any] = {"user_id": user["user_id"]}
     if tool:
-        q["tool"] = tool
+        query["tool"] = tool
+    if q:
+        # Match in title OR any message content (case-insensitive)
+        rx = {"$regex": q.strip(), "$options": "i"}
+        query["$or"] = [{"title": rx}, {"messages.content": rx}]
+
+    total = await db.conversations.count_documents(query)
     rows = (
-        await db.conversations.find(q, {"_id": 0})
+        await db.conversations.find(query, {"_id": 0, "messages": 0})
         .sort("updated_at", -1)
-        .to_list(200)
+        .skip(skip)
+        .limit(limit)
+        .to_list(limit)
     )
-    return rows
+    return {"items": rows, "total": total, "skip": skip, "limit": limit}
 
 
 @api.post("/conversations")
@@ -581,6 +676,24 @@ async def get_conversation(conversation_id: str, user: dict = Depends(get_curren
     )
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found")
+    return conv
+
+
+@api.patch("/conversations/{conversation_id}")
+async def rename_conversation(
+    conversation_id: str,
+    payload: ConversationUpdate,
+    user: dict = Depends(get_current_user),
+):
+    res = await db.conversations.update_one(
+        {"conversation_id": conversation_id, "user_id": user["user_id"]},
+        {"$set": {"title": payload.title.strip(), "updated_at": now_utc().isoformat()}},
+    )
+    if not res.matched_count:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    conv = await db.conversations.find_one(
+        {"conversation_id": conversation_id, "user_id": user["user_id"]}, {"_id": 0}
+    )
     return conv
 
 

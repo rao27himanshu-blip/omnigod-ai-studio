@@ -9,6 +9,10 @@ import Home from "@/pages/Home";
 import Chat from "@/pages/Chat";
 import PromptImprover from "@/pages/PromptImprover";
 import CodeGenerator from "@/pages/CodeGenerator";
+import BlogWriter from "@/pages/BlogWriter";
+import YouTubeScript from "@/pages/YouTubeScript";
+import ImagePrompt from "@/pages/ImagePrompt";
+import ChatHistory from "@/pages/ChatHistory";
 import Tools from "@/pages/Tools";
 import Settings from "@/pages/Settings";
 import Profile from "@/pages/Profile";
@@ -37,6 +41,10 @@ function RouterRoot() {
         <Route path="chat" element={<Chat />} />
         <Route path="prompt-improver" element={<PromptImprover />} />
         <Route path="code-generator" element={<CodeGenerator />} />
+        <Route path="blog-writer" element={<BlogWriter />} />
+        <Route path="youtube-script" element={<YouTubeScript />} />
+        <Route path="image-prompt" element={<ImagePrompt />} />
+        <Route path="history" element={<ChatHistory />} />
         <Route path="tools" element={<Tools />} />
         <Route path="settings" element={<Settings />} />
         <Route path="profile" element={<Profile />} />
